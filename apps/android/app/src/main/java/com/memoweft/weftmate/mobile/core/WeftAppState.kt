@@ -1,0 +1,1914 @@
+package com.memoweft.weftmate.mobile.core
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.memoweft.weftmate.mobile.ApiFailure
+import com.memoweft.weftmate.mobile.AttachmentStore
+import com.memoweft.weftmate.mobile.ChatAttachment
+import com.memoweft.weftmate.mobile.Endpoints
+import com.memoweft.weftmate.mobile.HostIdentity
+import com.memoweft.weftmate.mobile.LocalStore
+import com.memoweft.weftmate.mobile.ModelCancelled
+import com.memoweft.weftmate.mobile.ModelNotCompleted
+import com.memoweft.weftmate.mobile.PersonalApi
+import com.memoweft.weftmate.mobile.RunDiagnostics
+import com.memoweft.weftmate.mobile.SecureSettings
+import com.memoweft.weftmate.mobile.resolvedAppearanceDark
+import com.memoweft.weftmate.mobile.systemAppearanceDark
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Stable
+class WeftAppState(
+    private val context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val secrets = SecureSettings(context)
+    private val store = LocalStore(context)
+    private val api = PersonalApi()
+    private val attachmentsStore = AttachmentStore(context)
+    private val prefs = AppPreferences(context)
+    private val phoneEngine = DirectPhoneEngine(context, store, secrets, attachmentsStore)
+    private val hostEngine = HostEngine(api, secrets)
+    private val cloudAuthEngine = CloudAuthEngine(secrets, api)
+    private val hostTimeline = HostTimelineBuffer()
+
+    // Navigation & Theme
+    var currentTab by mutableStateOf(AppTab.Chat)
+    var settingsPage by mutableStateOf("") // "" = Home, or "models", "account", "projects", "personalization", "approvals", "memory", "notifications", "usage", "archived", "appearance", "system"
+    var appearanceMode by mutableStateOf(AppearanceMode.System)
+        private set
+    var isDark by mutableStateOf(false)
+        private set
+    var fontSize by mutableFloatStateOf(prefs.fontSize())
+        private set
+    var drawerOpen by mutableStateOf(false)
+    var showConnectSheet by mutableStateOf(false)
+    var showModelSheet by mutableStateOf(false)
+    var showAddServiceSheet by mutableStateOf(false)
+    var noticeMessage by mutableStateOf<String?>(null)
+        private set
+
+    // Host Settings Sub-page States
+    var settingsLoading by mutableStateOf(false)
+        private set
+    var settingsError by mutableStateOf("")
+        private set
+    var personalizationSettings by mutableStateOf(org.json.JSONObject())
+        private set
+    var approvalSettings by mutableStateOf(org.json.JSONObject())
+        private set
+    var notificationSettings by mutableStateOf(org.json.JSONObject())
+        private set
+    var memoryOverview by mutableStateOf<MemoryOverview?>(null)
+        private set
+    var usageSummary by mutableStateOf<UsageSummaryData?>(null)
+        private set
+    var systemStatus by mutableStateOf<SystemStatusData?>(null)
+        private set
+    var hostDevices by mutableStateOf<List<HostDeviceItem>>(emptyList())
+        private set
+    var archivedSessions by mutableStateOf<List<ArchivedSessionItem>>(emptyList())
+        private set
+
+    // Connection & Account
+    var connection by mutableStateOf(ConnectionSummary())
+        private set
+    var cloudSession by mutableStateOf<CloudSessionInfo?>(null)
+        private set
+    var cloudComputers by mutableStateOf<List<CloudComputer>>(emptyList())
+        private set
+    var cloudCodeSent by mutableStateOf(false)
+        private set
+    var cloudNeedsDeviceConfirm by mutableStateOf(false)
+        private set
+    var authBusy by mutableStateOf(false)
+        private set
+    var authError by mutableStateOf("")
+        private set
+    var lastHostOrigin by mutableStateOf(prefs.lastHostOrigin())
+
+    // Conversations & Active Chat
+    var conversations by mutableStateOf<List<ChatConversation>>(emptyList())
+        private set
+    var activeConversation by mutableStateOf<ChatConversation?>(null)
+        private set
+    var timeline by mutableStateOf<List<TimelineRow>>(emptyList())
+        private set
+    var draft by mutableStateOf("")
+    var draftAttachments by mutableStateOf<List<DraftAttachment>>(emptyList())
+        private set
+    private var rawDraftAttachments: List<ChatAttachment> = emptyList()
+    var isRunning by mutableStateOf(false)
+        private set
+    var isLoadingChat by mutableStateOf(false)
+        private set
+    var chatError by mutableStateOf("")
+        private set
+    var approvalMode by mutableStateOf(ApprovalMode.Auto)
+        private set
+    var projects by mutableStateOf<List<HostProject>>(emptyList())
+        private set
+    var selectedProject by mutableStateOf<HostProject?>(null)
+
+    // Models
+    var phoneServices by mutableStateOf<List<PhoneServiceSummary>>(emptyList())
+        private set
+    var phoneModels by mutableStateOf<List<ModelOption>>(emptyList())
+        private set
+    var hostModels by mutableStateOf<List<ModelOption>>(emptyList())
+        private set
+    var selectedModel by mutableStateOf<ModelOption?>(null)
+        private set
+    var chatTarget by mutableStateOf(ChatTarget.Computer)
+        private set
+    val isUsingComputer: Boolean
+        get() = chatTarget == ChatTarget.Computer && connection.isComputerConnected
+    var modelBusy by mutableStateOf(false)
+        private set
+    var modelTestResult by mutableStateOf<Pair<Boolean, String>?>(null)
+
+    // Secondary tabs
+    var feedItems by mutableStateOf<List<FeedItem>>(emptyList())
+        private set
+    var feedLoading by mutableStateOf(false)
+        private set
+    var goals by mutableStateOf<List<GoalItem>>(emptyList())
+        private set
+    var schedules by mutableStateOf<List<ScheduleItem>>(emptyList())
+        private set
+    var goalsLoading by mutableStateOf(false)
+        private set
+    var libraryItems by mutableStateOf<List<LibraryItem>>(emptyList())
+        private set
+    var libraryLoading by mutableStateOf(false)
+        private set
+    var previewTitle by mutableStateOf<String?>(null)
+    var previewContent by mutableStateOf<String?>(null)
+    var previewImageBytes by mutableStateOf<ByteArray?>(null)
+    var hasOlderMessages by mutableStateOf(false)
+        private set
+    var loadingOlder by mutableStateOf(false)
+        private set
+
+    val unreadFeedCount: Int get() = feedItems.count { !it.read }
+    val diagnosticsSummary: String get() = RunDiagnostics.status().optString("state", "ok")
+
+    private var activeHost: HostIdentity? = null
+    private var phoneOwnerKey: String = ""
+    private var hostPollJob: Job? = null
+    private var sendJob: Job? = null
+    private var hostCursor = ""
+    private var hostOlderCursor = ""
+    private var hostLiveRevision = 0L
+    private var pendingOptimisticRow: TimelineRow.UserMessage? = null
+    private var awaitingHostReply = false
+    private var activeReplyWait = false
+    private var noticeJob: Job? = null
+
+    // In-memory caches to keep chat switches, tab switches, and settings instant (0ms)
+    private val timelineCache = LinkedHashMap<String, List<TimelineRow>>(16, 0.75f, true)
+    private var cachedApprovals: List<ApprovalItem> = emptyList()
+    private var cachedQuestions: List<QuestionItem> = emptyList()
+    private var lastFeedLoadedAt = 0L
+    private var lastGoalsLoadedAt = 0L
+    private var lastLibraryLoadedAt = 0L
+    private val settingsLastLoadedAt = mutableMapOf<String, Long>()
+
+    private fun cacheTimeline(chatId: String?, rows: List<TimelineRow>) {
+        if (chatId.isNullOrBlank()) return
+        timelineCache[chatId] = rows
+        while (timelineCache.size > 24) {
+            val oldest = timelineCache.keys.firstOrNull() ?: break
+            timelineCache.remove(oldest)
+        }
+    }
+
+    private fun publishTimeline(chatId: String?, rows: List<TimelineRow>) {
+        if (timeline != rows) {
+            timeline = rows
+        }
+        cacheTimeline(chatId, rows)
+    }
+
+    private fun resolvedPhoneScope(): String {
+        if (phoneOwnerKey.isBlank()) {
+            val local = phoneEngine.ensureLocalIdentity()
+            phoneOwnerKey = Endpoints.ownerKey(local.origin, local.ownerId)
+        }
+        return phoneOwnerKey
+    }
+
+    fun bootstrap() {
+        scope.launch {
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            cloudSession = cloudAuthEngine.savedCloudSession()
+            if (cloudSession != null) {
+                launch { refreshCloudComputers(silent = true) }
+            }
+            val savedHost = hostEngine.savedHost()
+            if (savedHost != null) {
+                activeHost = savedHost
+                chatTarget = ChatTarget.Computer
+                val ownerKey = Endpoints.ownerKey(savedHost.origin, savedHost.ownerId)
+                applyAppearanceForScope(ownerKey)
+                connection = ConnectionSummary(
+                    isComputerConnected = true,
+                    isOnline = false,
+                    hostName = "正在连接电脑…",
+                    hostOrigin = savedHost.origin,
+                    username = savedHost.username,
+                    ownerKey = ownerKey,
+                    hostId = savedHost.hostId,
+                    authSource = savedHost.authSource,
+                )
+                refreshPhoneModels(phoneScope)
+                refreshHostSession(savedHost)
+            } else {
+                enterPhoneLocalMode()
+            }
+        }
+    }
+
+    private suspend fun enterPhoneLocalMode() {
+        hostPollJob?.cancel()
+        hostEngine.cancelPoll()
+        activeHost = null
+        chatTarget = ChatTarget.Phone
+        val local = phoneEngine.ensureLocalIdentity()
+        val ownerKey = Endpoints.ownerKey(local.origin, local.ownerId)
+        phoneOwnerKey = ownerKey
+        applyAppearanceForScope(ownerKey)
+        connection = ConnectionSummary(
+            isComputerConnected = false,
+            isOnline = true,
+            hostName = "手机直连",
+            hostOrigin = "",
+            username = "本机使用",
+            ownerKey = ownerKey,
+            hostId = local.hostId,
+            authSource = local.authSource,
+        )
+        hostModels = emptyList()
+        projects = emptyList()
+        selectedProject = null
+        feedItems = emptyList()
+        goals = emptyList()
+        schedules = emptyList()
+        libraryItems = emptyList()
+        refreshPhoneModels(ownerKey)
+        refreshPhoneConversations(ownerKey)
+    }
+
+    fun switchChatTarget(target: ChatTarget) {
+        chatError = ""
+        modelTestResult = null
+        if (target == ChatTarget.Phone) {
+            if (chatTarget == ChatTarget.Phone && activeConversation?.isPhone != false) return
+            hostPollJob?.cancel()
+            hostEngine.cancelPoll()
+            isRunning = false
+            isLoadingChat = false
+            chatTarget = ChatTarget.Phone
+            selectedModel = phoneModels.firstOrNull { it.selected } ?: phoneModels.firstOrNull()
+            if (activeConversation?.isPhone == false) {
+                activeConversation = null
+                timeline = emptyList()
+            }
+            scope.launch { refreshDraftAttachments() }
+            return
+        }
+
+        // Switching to Computer target
+        if (connection.isComputerConnected && activeHost != null) {
+            if (chatTarget == ChatTarget.Computer && activeConversation?.isPhone != true) return
+            phoneEngine.stopActiveReply()
+            isRunning = false
+            isLoadingChat = false
+            chatTarget = ChatTarget.Computer
+            selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.firstOrNull()
+            if (activeConversation?.isPhone == true) {
+                activeConversation = null
+                timeline = emptyList()
+            }
+            scope.launch { refreshDraftAttachments() }
+            return
+        }
+
+        // Not connected yet: 1-tap auto-reconnect if exactly one online cloud computer is ready
+        val onlineComputers = cloudComputers.filter { it.online }
+        if (cloudSession != null && onlineComputers.size == 1) {
+            connectCloudComputer(onlineComputers.first())
+        } else {
+            if (cloudSession != null) refreshCloudComputers(silent = false)
+            showConnectSheet = true
+        }
+    }
+
+    private fun applyAppearanceForScope(ownerKey: String) {
+        val mode = prefs.appearance(ownerKey)
+        appearanceMode = mode
+        isDark = resolvedAppearanceDark(mode.key, systemAppearanceDark())
+    }
+
+    fun setAppearance(mode: AppearanceMode) {
+        appearanceMode = mode
+        prefs.setAppearance(connection.ownerKey, mode)
+        isDark = resolvedAppearanceDark(mode.key, systemAppearanceDark())
+    }
+
+    fun refreshSystemAppearance() {
+        isDark = resolvedAppearanceDark(appearanceMode.key, systemAppearanceDark())
+    }
+
+    fun updateFontSize(size: Float) {
+        fontSize = size.coerceIn(13f, 19f)
+        prefs.setFontSize(fontSize)
+    }
+
+    fun showNotice(message: String) {
+        noticeJob?.cancel()
+        noticeMessage = message
+        noticeJob = scope.launch {
+            delay(2600)
+            noticeMessage = null
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        showNotice("已复制到剪贴板")
+    }
+
+    // ---- Phone Local Mode ----
+
+    private suspend fun refreshPhoneModels(ownerKey: String = resolvedPhoneScope()) {
+        val (services, active) = withContext(Dispatchers.IO) { phoneEngine.listServices(ownerKey) }
+        val options = withContext(Dispatchers.IO) { phoneEngine.listModelOptions(ownerKey) }
+        phoneServices = services
+        phoneModels = options
+        if (!isUsingComputer || activeConversation?.isPhone == true || selectedModel == null) {
+            selectedModel = active ?: options.firstOrNull()
+        }
+    }
+
+    private suspend fun refreshPhoneConversations(ownerKey: String) {
+        val list = withContext(Dispatchers.IO) { phoneEngine.listConversations(ownerKey) }
+        conversations = list
+        val lastId = prefs.lastChatId(ownerKey)
+        val pick = list.firstOrNull { it.id == activeConversation?.id }
+            ?: list.firstOrNull { it.id == lastId }
+            ?: list.firstOrNull()
+        if (pick != null) {
+            openConversation(pick)
+        } else {
+            activeConversation = null
+            timeline = emptyList()
+        }
+    }
+
+    // ---- Computer Host Mode ----
+
+    private suspend fun refreshHostSession(host: HostIdentity, allowCloudRefresh: Boolean = true) {
+        isLoadingChat = true
+        chatError = ""
+        try {
+            val boot = hostEngine.fetchBootstrap(host)
+            activeReplyWait = boot.replyWait
+            connection = connection.copy(
+                isComputerConnected = true,
+                isOnline = true,
+                hostName = boot.hostName,
+                hostId = boot.hostId,
+            )
+            // Fetch models, projects, remote chats, and phone chats in parallel to slash startup latency
+            val phoneScope = resolvedPhoneScope()
+            val (modelsRes, projectsRes, remoteChats, phoneChats) = coroutineScope {
+                val m = async { runCatching { hostEngine.listHostModels(host) }.getOrDefault(emptyList()) }
+                val p = async { runCatching { hostEngine.listProjects(host) }.getOrDefault(emptyList()) }
+                val c = async { hostEngine.listChats(host) }
+                val ph = async(Dispatchers.IO) { phoneEngine.listConversations(phoneScope) }
+                listOf(m.await(), p.await(), c.await(), ph.await())
+            }
+            @Suppress("UNCHECKED_CAST")
+            hostModels = modelsRes as List<ModelOption>
+            if (hostModels.isNotEmpty()) {
+                selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.first()
+            }
+            @Suppress("UNCHECKED_CAST")
+            projects = projectsRes as List<HostProject>
+            @Suppress("UNCHECKED_CAST")
+            val remoteList = remoteChats as List<ChatConversation>
+            @Suppress("UNCHECKED_CAST")
+            val phoneList = phoneChats as List<ChatConversation>
+            conversations = remoteList + phoneList
+            val lastId = prefs.lastChatId(connection.ownerKey)
+            val target = remoteList.firstOrNull { it.id == activeConversation?.id }
+                ?: remoteList.firstOrNull { it.id == lastId }
+                ?: remoteList.firstOrNull()
+            if (target != null) {
+                openConversation(target)
+            } else {
+                activeConversation = null
+                timeline = emptyList()
+            }
+            refreshSecondaryTabs()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiFailure) {
+            if (e.status in setOf(401, 403) && allowCloudRefresh && host.authSource == "cloud" && cloudSession != null) {
+                // Silently re-mint a fresh cloud relay session when the computer restarted or cookie expired
+                val refreshed = runCatching { cloudAuthEngine.connectToComputer(host.hostId) }.getOrNull()
+                if (refreshed != null) {
+                    activeHost = refreshed
+                    connection = connection.copy(
+                        hostOrigin = refreshed.origin,
+                        ownerKey = Endpoints.ownerKey(refreshed.origin, refreshed.ownerId),
+                        hostId = refreshed.hostId,
+                    )
+                    refreshHostSession(refreshed, allowCloudRefresh = false)
+                    return
+                }
+            }
+            if (e.status in setOf(401, 403)) {
+                chatError = "电脑登录已失效，请重新连接或切换到本机使用。"
+                connection = connection.copy(isOnline = false)
+            } else {
+                chatError = friendlyError(e)
+                connection = connection.copy(isOnline = false)
+            }
+        } catch (e: Exception) {
+            chatError = "暂时连不上电脑（${connection.hostOrigin}），可检查网络或切换到手机模型。"
+            connection = connection.copy(isOnline = false)
+        } finally {
+            isLoadingChat = false
+        }
+    }
+
+    fun openConversation(conv: ChatConversation) {
+        hostPollJob?.cancel()
+        hostEngine.cancelPoll()
+        sendJob?.cancel()
+        phoneEngine.stopActiveReply()
+        isRunning = false
+        chatError = ""
+        activeConversation = conv
+        prefs.setLastChatId(connection.ownerKey, conv.id)
+        drawerOpen = false
+
+        if (conv.isPhone) {
+            chatTarget = ChatTarget.Phone
+            selectedModel = phoneModels.firstOrNull { it.selected } ?: phoneModels.firstOrNull()
+            scope.launch {
+                val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+                timeline = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) }
+                refreshDraftAttachments()
+            }
+        } else {
+            val host = activeHost ?: return
+            chatTarget = ChatTarget.Computer
+            if (hostModels.isNotEmpty()) {
+                selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.first()
+            }
+            approvalMode = prefs.approvalMode(connection.ownerKey, conv.id)
+            hostTimeline.reset()
+            hostCursor = ""
+            hostOlderCursor = ""
+            hasOlderMessages = false
+            loadingOlder = false
+            hostLiveRevision = 0L
+            pendingOptimisticRow = null
+            awaitingHostReply = false
+            cachedApprovals = emptyList()
+            cachedQuestions = emptyList()
+            // Show cached messages instantly (0ms) while syncing latest delta in background
+            timeline = timelineCache[conv.id].orEmpty()
+            scope.launch { refreshDraftAttachments() }
+            startHostConversation(host, conv)
+        }
+    }
+
+    fun loadOlderMessages() {
+        val host = activeHost ?: return
+        val conv = activeConversation ?: return
+        if (conv.isPhone || !hasOlderMessages || hostOlderCursor.isBlank() || loadingOlder) return
+        scope.launch {
+            loadingOlder = true
+            try {
+                val page = hostEngine.loadOlderChatEvents(host, conv.id, hostOlderCursor)
+                hasOlderMessages = page.hasOlder
+                hostOlderCursor = page.olderCursor
+                val projected = withContext(Dispatchers.Default) {
+                    hostTimeline.merge(page.raw, older = true)
+                    hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = isRunning)
+                }
+                publishTimeline(conv.id, mergeOptimistic(projected))
+            } catch (e: Exception) {
+                showNotice("加载更早消息失败：${friendlyError(e)}")
+            } finally {
+                loadingOlder = false
+            }
+        }
+    }
+
+    private fun mergeOptimistic(projected: List<TimelineRow>): List<TimelineRow> {
+        val pending = pendingOptimisticRow
+        val base = if (pending != null) {
+            val seen = projected.lastOrNull { it is TimelineRow.UserMessage } as? TimelineRow.UserMessage
+            if (seen != null && seen.text.trim() == pending.text.trim()) {
+                pendingOptimisticRow = null
+                projected
+            } else {
+                projected + pending
+            }
+        } else {
+            projected
+        }
+        val last = base.lastOrNull()
+        val replyAppeared = last is TimelineRow.AssistantMessage ||
+            last is TimelineRow.StatusNote ||
+            last is TimelineRow.ApprovalCard ||
+            last is TimelineRow.QuestionCard
+        if (replyAppeared && pendingOptimisticRow == null) {
+            awaitingHostReply = false
+        }
+        return if (awaitingHostReply && !replyAppeared) {
+            base + TimelineRow.AssistantMessage(
+                id = "optimistic-wait-reply",
+                text = "",
+                streaming = true,
+                phase = "waiting",
+            )
+        } else {
+            base
+        }
+    }
+
+    private fun startHostConversation(host: HostIdentity, conv: ChatConversation) {
+        hostPollJob = scope.launch {
+            isLoadingChat = timeline.isEmpty()
+            var lastKnownHostRunning = false
+            try {
+                val (page, meta) = coroutineScope {
+                    val p = async { hostEngine.loadChatEvents(host, conv.id) }
+                    val m = async { hostEngine.fetchChatMeta(host, conv.id) }
+                    p.await() to m.await()
+                }
+                hostCursor = page.cursor
+                hostOlderCursor = page.olderCursor
+                hasOlderMessages = page.hasOlder
+                hostLiveRevision = page.liveRevision
+                lastKnownHostRunning = (meta?.running == true) || page.running
+                isRunning = lastKnownHostRunning || awaitingHostReply || pendingOptimisticRow != null
+                approvalMode = meta?.approvalMode ?: page.approvalMode
+                val resolvedSession = meta?.sessionId?.ifBlank { null }
+                    ?: page.sessionId.ifBlank { conv.sessionId }
+                if (resolvedSession != conv.sessionId) {
+                    activeConversation = conv.copy(sessionId = resolvedSession)
+                }
+                // Project events off the main thread and render immediately without waiting for approvals/questions
+                val initialProjected = withContext(Dispatchers.Default) {
+                    hostTimeline.merge(page.raw)
+                    hostTimeline.project(emptyList(), emptyList(), sessionRunning = lastKnownHostRunning)
+                }
+                publishTimeline(conv.id, mergeOptimistic(initialProjected))
+                connection = connection.copy(isOnline = true)
+                isLoadingChat = false
+
+                // Load approvals & questions in parallel only if session exists
+                if (resolvedSession.isNotBlank()) {
+                    val (approvals, questions) = coroutineScope {
+                        val a = async { hostEngine.loadApprovals(host, resolvedSession) }
+                        val q = async { hostEngine.loadQuestions(host, resolvedSession) }
+                        a.await() to q.await()
+                    }
+                    cachedApprovals = approvals
+                    cachedQuestions = questions
+                    if (approvals.isNotEmpty() || questions.isNotEmpty()) {
+                        val withCards = withContext(Dispatchers.Default) {
+                            hostTimeline.project(approvals, questions, sessionRunning = lastKnownHostRunning)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(withCards))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isActive || activeConversation?.id != conv.id) return@launch
+                chatError = friendlyError(e)
+                connection = connection.copy(isOnline = false)
+                return@launch
+            } finally {
+                isLoadingChat = false
+            }
+
+            // Live change polling loop: zero main-thread JSON work, zero redundant approval/question requests
+            while (isActive && activeConversation?.id == conv.id) {
+                try {
+                    val waitMs = if (activeReplyWait) 15_000 else 0
+                    if (waitMs == 0) delay(if (isRunning || awaitingHostReply || pendingOptimisticRow != null) 650 else 2500)
+                    val prevLiveRev = hostLiveRevision
+                    val next = if (hostCursor.isNotBlank()) {
+                        hostEngine.pollChatChanges(host, conv.id, hostCursor, hostLiveRevision, waitMs)
+                    } else {
+                        hostEngine.loadChatEvents(host, conv.id)
+                    }
+                    if (next.cursor.isNotBlank()) hostCursor = next.cursor
+                    val liveChanged = next.liveRevision != prevLiveRev
+                    if (next.liveRevision >= hostLiveRevision) hostLiveRevision = next.liveRevision
+                    val shouldCheckMeta = next.hasDurableDelta || liveChanged || lastKnownHostRunning || awaitingHostReply
+                    val sid = next.sessionId.ifBlank { activeConversation?.sessionId.orEmpty() }
+                    val meta = if (shouldCheckMeta) hostEngine.fetchChatMeta(host, conv.id) else null
+                    val hostRunningNow = (meta?.running ?: lastKnownHostRunning) || next.running
+                    val runningChanged = hostRunningNow != lastKnownHostRunning
+                    lastKnownHostRunning = hostRunningNow
+                    val anythingChanged = next.hasDurableDelta || liveChanged || runningChanged
+
+                    if (anythingChanged) {
+                        if (sid.isNotBlank() && (next.hasDurableDelta || runningChanged || cachedApprovals.isNotEmpty() || cachedQuestions.isNotEmpty())) {
+                            val (approvals, questions) = coroutineScope {
+                                val a = async { hostEngine.loadApprovals(host, sid) }
+                                val q = async { hostEngine.loadQuestions(host, sid) }
+                                a.await() to q.await()
+                            }
+                            cachedApprovals = approvals
+                            cachedQuestions = questions
+                        }
+                        val projected = withContext(Dispatchers.Default) {
+                            hostTimeline.merge(next.raw)
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(projected))
+                    }
+                    isRunning = hostRunningNow || awaitingHostReply || pendingOptimisticRow != null
+                    if (meta != null) {
+                        approvalMode = meta.approvalMode
+                    } else if (next.approvalMode != ApprovalMode.Auto || approvalMode == ApprovalMode.Auto) {
+                        approvalMode = next.approvalMode
+                    }
+                    if (!connection.isOnline) connection = connection.copy(isOnline = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiFailure) {
+                    if (!isActive || activeConversation?.id != conv.id) return@launch
+                    if (e.message == "CURSOR_RESET_REQUIRED" || e.status == 409) {
+                        hostTimeline.reset()
+                        hostCursor = ""
+                        hostLiveRevision = 0L
+                        delay(300)
+                    } else {
+                        connection = connection.copy(isOnline = false)
+                        delay(3000)
+                    }
+                } catch (_: Exception) {
+                    if (!isActive || activeConversation?.id != conv.id) return@launch
+                    connection = connection.copy(isOnline = false)
+                    delay(3500)
+                }
+            }
+        }
+    }
+
+    fun createNewChat(forcePhone: Boolean = !isUsingComputer) {
+        drawerOpen = false
+        chatError = ""
+        hostPollJob?.cancel()
+        hostEngine.cancelPoll()
+        phoneEngine.stopActiveReply()
+        hostTimeline.reset()
+        hostCursor = ""
+        hostLiveRevision = 0L
+        pendingOptimisticRow = null
+        awaitingHostReply = false
+        cachedApprovals = emptyList()
+        cachedQuestions = emptyList()
+        isRunning = false
+        isLoadingChat = false
+        activeConversation = null
+        timeline = emptyList()
+        if (forcePhone || activeHost == null || !connection.isComputerConnected) {
+            chatTarget = ChatTarget.Phone
+            selectedModel = phoneModels.firstOrNull { it.selected } ?: phoneModels.firstOrNull()
+        } else {
+            chatTarget = ChatTarget.Computer
+            selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.firstOrNull()
+        }
+        scope.launch { refreshDraftAttachments() }
+    }
+
+    fun deleteConversation(conv: ChatConversation) {
+        scope.launch {
+            if (!conv.isPhone) {
+                val host = activeHost ?: return@launch
+                if (conv.sessionId.isBlank()) {
+                    showNotice("该对话暂不支持删除")
+                    return@launch
+                }
+                try {
+                    hostEngine.deleteRemoteSession(host, conv.sessionId)
+                    timelineCache.remove(conv.id)
+                    conversations = conversations.filterNot { it.id == conv.id }
+                    if (activeConversation?.id == conv.id) {
+                        activeConversation = null
+                        timeline = emptyList()
+                        conversations.firstOrNull()?.let { openConversation(it) }
+                    }
+                    showNotice("已删除电脑对话")
+                } catch (e: Exception) {
+                    showNotice("删除失败：${friendlyError(e)}")
+                }
+                return@launch
+            }
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            withContext(Dispatchers.IO) { phoneEngine.deleteConversation(phoneScope, conv.id) }
+            conversations = conversations.filterNot { it.id == conv.id }
+            if (activeConversation?.id == conv.id) {
+                activeConversation = null
+                timeline = emptyList()
+                conversations.firstOrNull()?.let { openConversation(it) }
+            }
+            showNotice("已删除对话")
+        }
+    }
+
+    fun archiveConversation(conv: ChatConversation) {
+        if (conv.isPhone || conv.sessionId.isBlank()) return
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.archiveRemoteSession(host, conv.sessionId)
+                timelineCache.remove(conv.id)
+                conversations = conversations.filterNot { it.id == conv.id }
+                if (activeConversation?.id == conv.id) {
+                    activeConversation = null
+                    timeline = emptyList()
+                    conversations.firstOrNull()?.let { openConversation(it) }
+                }
+                showNotice("已归档对话")
+            } catch (e: Exception) {
+                showNotice("归档失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun renameConversation(conv: ChatConversation, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isBlank()) return
+        scope.launch {
+            if (!conv.isPhone) {
+                val host = activeHost ?: return@launch
+                if (conv.sessionId.isBlank()) return@launch
+                try {
+                    hostEngine.renameRemoteSession(host, conv.sessionId, trimmed)
+                    conversations = conversations.map { if (it.id == conv.id) it.copy(title = trimmed) else it }
+                    if (activeConversation?.id == conv.id) {
+                        activeConversation = activeConversation?.copy(title = trimmed)
+                    }
+                    showNotice("已重命名对话")
+                } catch (e: Exception) {
+                    showNotice("重命名失败：${friendlyError(e)}")
+                }
+                return@launch
+            }
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            withContext(Dispatchers.IO) { phoneEngine.renameConversation(phoneScope, conv.id, trimmed) }
+            conversations = conversations.map { if (it.id == conv.id) it.copy(title = trimmed) else it }
+            if (activeConversation?.id == conv.id) {
+                activeConversation = activeConversation?.copy(title = trimmed)
+            }
+        }
+    }
+
+    // ---- Sending / Stopping / Approvals / Questions ----
+
+    fun sendDraft() {
+        val text = draft.trim()
+        if ((text.isBlank() && rawDraftAttachments.isEmpty()) || isRunning) return
+        chatError = ""
+
+        val current = activeConversation
+        val routeToPhone = current?.isPhone == true || !isUsingComputer || selectedModel?.source == "phone"
+        if (!routeToPhone && activeHost != null && connection.isComputerConnected) {
+            sendToHost(activeHost!!, current, text)
+            return
+        }
+
+        if (phoneModels.isEmpty() && selectedModel?.source != "phone") {
+            showModelSheet = true
+            showNotice("请先添加一个手机直连模型，或切换到电脑模式")
+            return
+        }
+        sendToPhone(current?.takeIf { it.isPhone }, text)
+    }
+
+    private fun sendToHost(host: HostIdentity, conv: ChatConversation?, text: String) {
+        val attachmentsCopy = rawDraftAttachments.toList()
+        val draftBucketId = conv?.id ?: "__host_draft__"
+        draft = ""
+        rawDraftAttachments = emptyList()
+        draftAttachments = emptyList()
+        isRunning = true
+        chatError = ""
+        val optimisticRow = TimelineRow.UserMessage(
+            id = "optimistic-${System.currentTimeMillis()}",
+            text = text.ifBlank { "[附件]" },
+            attachments = attachmentsCopy.map { it.name },
+            pending = true,
+        )
+        pendingOptimisticRow = optimisticRow
+        awaitingHostReply = true
+        timeline = mergeOptimistic(if (conv == null || conv.kind == "main") emptyList() else hostTimeline.project())
+        val hostId = connection.hostId.ifBlank { host.hostId }
+        val modelId = selectedModel?.takeIf { it.source == "host" }?.id.orEmpty()
+        sendJob = scope.launch {
+            try {
+                val (resolvedConv, _) = hostEngine.sendMessage(host, hostId, conv, text, modelId, attachmentsCopy)
+                // Clean up local draft attachments after successful host upload
+                if (attachmentsCopy.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        attachmentsCopy.forEach { att ->
+                            runCatching { phoneEngine.removeDraftAttachment(connection.ownerKey, draftBucketId, att.id) }
+                        }
+                    }
+                }
+                val switchedChat = conv == null || resolvedConv.id != conv.id
+                if (switchedChat) {
+                    hostPollJob?.cancel()
+                    hostEngine.cancelPoll()
+                    hostTimeline.reset()
+                    hostCursor = ""
+                    hostOlderCursor = ""
+                    hasOlderMessages = false
+                    hostLiveRevision = 0L
+                    activeConversation = resolvedConv
+                    conversations = listOf(resolvedConv) + conversations.filterNot { it.id == resolvedConv.id }
+                    prefs.setLastChatId(connection.ownerKey, resolvedConv.id)
+                    startHostConversation(host, resolvedConv)
+                } else {
+                    if (resolvedConv.sessionId != conv.sessionId) {
+                        activeConversation = resolvedConv
+                        conversations = conversations.map { if (it.id == resolvedConv.id) resolvedConv else it }
+                    }
+                    val page = hostEngine.loadChatEvents(host, resolvedConv.id)
+                    if (page.cursor.isNotBlank()) hostCursor = page.cursor
+                    if (page.liveRevision >= hostLiveRevision) hostLiveRevision = page.liveRevision
+                    val projected = withContext(Dispatchers.Default) {
+                        hostTimeline.merge(page.raw)
+                        hostTimeline.project(cachedApprovals, cachedQuestions)
+                    }
+                    publishTimeline(resolvedConv.id, mergeOptimistic(projected))
+                    isRunning = page.running || awaitingHostReply || pendingOptimisticRow != null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pendingOptimisticRow = null
+                awaitingHostReply = false
+                val fallback = withContext(Dispatchers.Default) { hostTimeline.project(cachedApprovals, cachedQuestions) }
+                publishTimeline(conv?.id, fallback)
+                draft = text
+                rawDraftAttachments = attachmentsCopy
+                draftAttachments = attachmentsCopy.map { DraftAttachment(it.id, it.name, it.kind, it.sizeBytes) }
+                isRunning = false
+                val msg = friendlyError(e)
+                chatError = msg
+                showNotice(msg)
+            }
+        }
+    }
+
+    private fun sendToPhone(existing: ChatConversation?, text: String) {
+        val attachmentsCopy = rawDraftAttachments.toList()
+        draft = ""
+        rawDraftAttachments = emptyList()
+        draftAttachments = emptyList()
+        isRunning = true
+
+        sendJob = scope.launch {
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            val conv = existing ?: run {
+                val created = withContext(Dispatchers.IO) {
+                    phoneEngine.createConversation(phoneScope, text.take(24).ifBlank { "新对话" })
+                }
+                ChatConversation(created.id, created.title, isPhone = true, kind = "phone", updatedAt = created.createdAt)
+                    .also { c ->
+                        activeConversation = c
+                        conversations = listOf(c) + conversations
+                        prefs.setLastChatId(phoneScope, c.id)
+                    }
+            }
+
+            val baseRows = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) }
+            val userRow = TimelineRow.UserMessage(
+                id = "local-u-${System.currentTimeMillis()}",
+                text = text.ifBlank { "[图片]" },
+                attachments = attachmentsCopy.map { it.name },
+            )
+            val streamingId = "local-a-${System.currentTimeMillis()}"
+            val liveSteps = mutableListOf<ToolStep>()
+            var latestPhase = "waiting"
+            var latestText = ""
+
+            fun publishStreaming() {
+                val extra = mutableListOf<TimelineRow>(userRow)
+                if (liveSteps.isNotEmpty()) {
+                    extra += TimelineRow.ProgressGroup(
+                        id = "live-tools-$streamingId",
+                        summary = "手机动作 · ${liveSteps.size} 步",
+                        running = false,
+                        steps = liveSteps.toList(),
+                    )
+                }
+                extra += TimelineRow.AssistantMessage(
+                    id = streamingId,
+                    text = latestText,
+                    streaming = true,
+                    phase = latestPhase,
+                )
+                timeline = baseRows + extra
+            }
+
+            publishStreaming()
+
+            try {
+                phoneEngine.sendMessage(
+                    scope = phoneScope,
+                    conversationId = conv.id,
+                    userText = text,
+                    draftAttachments = attachmentsCopy,
+                    onPhase = { phase ->
+                        scope.launch {
+                            latestPhase = phase
+                            publishStreaming()
+                        }
+                    },
+                    onDelta = { partial ->
+                        scope.launch {
+                            latestText = partial
+                            latestPhase = "answering"
+                            publishStreaming()
+                        }
+                    },
+                    onToolStep = { step ->
+                        scope.launch {
+                            liveSteps += step
+                            publishStreaming()
+                        }
+                    },
+                )
+                timeline = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) }
+                conversations = withContext(Dispatchers.IO) { phoneEngine.listConversations(phoneScope) }
+                    .let { phoneList ->
+                        val remoteList = conversations.filterNot { it.isPhone }
+                        remoteList + phoneList
+                    }
+                activeConversation = conversations.firstOrNull { it.id == conv.id } ?: conv
+            } catch (_: ModelCancelled) {
+                timeline = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) } +
+                    TimelineRow.StatusNote("stopped-${System.currentTimeMillis()}", "已停止生成")
+            } catch (e: ModelNotCompleted) {
+                timeline = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) } +
+                    TimelineRow.StatusNote("inc-${System.currentTimeMillis()}", friendlyError(e), isError = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errMsg = friendlyError(e)
+                chatError = errMsg
+                if (latestText.isBlank()) {
+                    draft = text
+                }
+                timeline = withContext(Dispatchers.IO) { phoneEngine.loadTimeline(phoneScope, conv.id) } +
+                    TimelineRow.StatusNote("err-${System.currentTimeMillis()}", errMsg, isError = true)
+            } finally {
+                isRunning = false
+            }
+        }
+    }
+
+    fun stopReply() {
+        val conv = activeConversation ?: return
+        if (conv.isPhone) {
+            phoneEngine.stopActiveReply()
+            isRunning = false
+        } else {
+            val host = activeHost ?: return
+            val hostId = connection.hostId.ifBlank { host.hostId }
+            showNotice("正在停止当前任务…")
+            scope.launch {
+                val res = runCatching { hostEngine.stopSession(host, hostId, conv.sessionId) }
+                pendingOptimisticRow = null
+                awaitingHostReply = false
+                isRunning = false
+                val projected = withContext(Dispatchers.Default) {
+                    hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = false)
+                }
+                publishTimeline(conv.id, projected)
+                if (res.isSuccess) {
+                    showNotice("已发送停止指令")
+                } else {
+                    showNotice("停止失败：${friendlyError(res.exceptionOrNull()!!)}")
+                }
+            }
+        }
+    }
+
+    fun regenerateLastReply() {
+        val conv = activeConversation ?: return
+        if (!conv.isPhone || isRunning) return
+        val lastUser = timeline.lastOrNull { it is TimelineRow.UserMessage } as? TimelineRow.UserMessage ?: return
+        sendToPhone(conv, lastUser.text)
+    }
+
+    fun setHostApprovalMode(mode: ApprovalMode) {
+        val conv = activeConversation
+        approvalMode = mode
+        if (conv != null) prefs.setApprovalMode(connection.ownerKey, conv.id, mode)
+        val host = activeHost ?: return
+        if (conv == null || conv.isPhone) return
+        scope.launch {
+            try {
+                approvalMode = hostEngine.setApprovalMode(host, conv, mode)
+                showNotice("已切换为：${approvalMode.label}")
+            } catch (e: Exception) {
+                showNotice("审批模式切换失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun togglePlanMode() {
+        val next = if (approvalMode == ApprovalMode.Plan) ApprovalMode.Auto else ApprovalMode.Plan
+        setHostApprovalMode(next)
+    }
+
+    fun decideApproval(item: ApprovalItem, allow: Boolean, scopeValue: String? = null) {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.decideApproval(host, item.sessionId, item.id, allow, scopeValue)
+                showNotice(if (allow) "已批准操作" else "已拒绝操作")
+            } catch (e: Exception) {
+                showNotice("操作确认失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun answerQuestion(item: QuestionItem, answer: String) {
+        val host = activeHost ?: return
+        if (answer.isBlank()) return
+        scope.launch {
+            try {
+                hostEngine.answerQuestion(host, item.sessionId, item.rpcId, answer.trim())
+                showNotice("已提交回答")
+            } catch (e: Exception) {
+                showNotice("提交失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    // ---- Attachments & Voice ----
+
+    fun attachUri(uri: Uri) {
+        scope.launch {
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            val useHostBucket = isUsingComputer && activeConversation?.isPhone != true
+            val bucketScope = if (useHostBucket) connection.ownerKey else phoneScope
+            val bucketId = activeConversation?.id ?: if (useHostBucket) {
+                "__host_draft__"
+            } else {
+                val created = withContext(Dispatchers.IO) { phoneEngine.createConversation(phoneScope, "新对话") }
+                ChatConversation(created.id, created.title, isPhone = true, kind = "phone", updatedAt = created.createdAt)
+                    .also { c ->
+                        activeConversation = c
+                        conversations = listOf(c) + conversations
+                    }.id
+            }
+            try {
+                withContext(Dispatchers.IO) { phoneEngine.importAttachment(bucketScope, bucketId, uri) }
+                refreshDraftAttachments()
+            } catch (e: Exception) {
+                showNotice("添加附件失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun removeAttachment(attachmentId: String) {
+        val useHostBucket = isUsingComputer && activeConversation?.isPhone != true
+        val bucketId = activeConversation?.id ?: if (useHostBucket) "__host_draft__" else return
+        scope.launch {
+            val bucketScope = if (useHostBucket) connection.ownerKey else withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            withContext(Dispatchers.IO) { phoneEngine.removeDraftAttachment(bucketScope, bucketId, attachmentId) }
+            refreshDraftAttachments()
+        }
+    }
+
+    private suspend fun refreshDraftAttachments() {
+        val useHostBucket = isUsingComputer && activeConversation?.isPhone != true
+        val bucketId = activeConversation?.id ?: if (useHostBucket) "__host_draft__" else {
+            rawDraftAttachments = emptyList()
+            draftAttachments = emptyList()
+            return
+        }
+        val bucketScope = if (useHostBucket) connection.ownerKey else withContext(Dispatchers.IO) { resolvedPhoneScope() }
+        val list = withContext(Dispatchers.IO) { phoneEngine.listDraftAttachments(bucketScope, bucketId) }
+        rawDraftAttachments = list
+        draftAttachments = list.map { DraftAttachment(it.id, it.name, it.kind, it.sizeBytes) }
+    }
+
+    fun appendVoiceTranscript(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        draft = if (draft.isBlank()) clean else "$draft $clean"
+    }
+
+    // ---- Model Management ----
+
+    fun selectModel(option: ModelOption) {
+        // Optimistic 0ms UI switch + sheet close; also smoothly align execution target without disconnecting computer
+        showModelSheet = false
+        modelTestResult = null
+        selectedModel = option.copy(selected = true)
+        if (option.source == "host") {
+            chatTarget = ChatTarget.Computer
+            hostModels = hostModels.map { it.copy(selected = it.id == option.id) }
+            if (activeConversation?.isPhone == true) {
+                phoneEngine.stopActiveReply()
+                activeConversation = null
+                timeline = emptyList()
+            }
+        } else {
+            chatTarget = ChatTarget.Phone
+            phoneModels = phoneModels.map { it.copy(selected = it.serviceId == option.serviceId && it.id == option.id) }
+            if (activeConversation?.isPhone == false) {
+                hostPollJob?.cancel()
+                hostEngine.cancelPoll()
+                activeConversation = null
+                timeline = emptyList()
+            }
+        }
+        val modeTag = if (option.source == "phone") "手机直连 · " else ""
+        showNotice("已切换到 $modeTag${option.displayName}")
+
+        scope.launch {
+            if (option.source == "phone") {
+                val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+                withContext(Dispatchers.IO) { phoneEngine.selectModel(phoneScope, option.serviceId, option.id) }
+                refreshPhoneModels(phoneScope)
+            } else {
+                val host = activeHost ?: return@launch
+                runCatching { hostEngine.selectHostModel(host, option) }
+                    .onFailure { showNotice("电脑端模型切换未同步：${friendlyError(it)}") }
+            }
+        }
+    }
+
+    fun startProjectWorkChat(project: HostProject) {
+        val host = activeHost ?: return
+        scope.launch {
+            drawerOpen = false
+            settingsPage = ""
+            currentTab = AppTab.Chat
+            isLoadingChat = true
+            try {
+                val modelId = selectedModel?.takeIf { it.source == "host" }?.id.orEmpty()
+                val created = hostEngine.createProjectWorkChat(host, project, modelId)
+                conversations = listOf(created) + conversations
+                openConversation(created)
+                showNotice("已打开项目工作：${project.name}")
+            } catch (e: Exception) {
+                showNotice("新建项目对话失败：${friendlyError(e)}")
+            } finally {
+                isLoadingChat = false
+            }
+        }
+    }
+
+    // ---- Host Settings Sub-page Actions ----
+
+    fun openSettingsPage(page: String) {
+        settingsPage = page
+        settingsError = ""
+        val lastAt = settingsLastLoadedAt[page] ?: 0L
+        if (System.currentTimeMillis() - lastAt > 15_000L) {
+            loadSettingsPage(page)
+        }
+    }
+
+    fun closeSettingsPage() {
+        settingsPage = ""
+        settingsError = ""
+    }
+
+    fun loadSettingsPage(page: String) {
+        val host = activeHost
+        if (page in setOf("appearance", "models") && host == null) return
+        if (host == null) return
+        scope.launch {
+            settingsLoading = true
+            settingsError = ""
+            try {
+                when (page) {
+                    "models" -> {
+                        coroutineScope {
+                            val m = async { hostEngine.listHostModels(host) }
+                            val p = async { refreshPhoneModels(resolvedPhoneScope()) }
+                            hostModels = m.await()
+                            p.await()
+                        }
+                    }
+                    "account" -> {
+                        coroutineScope {
+                            val d = async { hostEngine.listDevices(host) }
+                            val c = async {
+                                if (cloudSession != null) runCatching { cloudAuthEngine.listComputers() }.getOrDefault(cloudComputers)
+                                else cloudComputers
+                            }
+                            hostDevices = d.await()
+                            cloudComputers = c.await()
+                        }
+                    }
+                    "projects" -> projects = hostEngine.listProjects(host)
+                    "personalization" -> personalizationSettings = hostEngine.loadPersonalization(host)
+                    "approvals" -> approvalSettings = hostEngine.loadApprovalSettings(host)
+                    "notifications" -> notificationSettings = hostEngine.loadNotificationSettings(host)
+                    "memory" -> memoryOverview = hostEngine.loadMemory(host)
+                    "usage" -> {
+                        val modelNames = hostModels.associate { it.id to it.displayName }
+                        val sessionNames = conversations.filter { it.sessionId.isNotBlank() }.associate { it.sessionId to it.title }
+                        usageSummary = hostEngine.loadUsage(host, modelNames, sessionNames)
+                    }
+                    "archived" -> archivedSessions = hostEngine.listArchivedSessions(host)
+                    "system" -> systemStatus = hostEngine.loadSystemStatus(host)
+                }
+                settingsLastLoadedAt[page] = System.currentTimeMillis()
+            } catch (e: Exception) {
+                settingsError = friendlyError(e)
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun savePersonalizationPatch(patch: org.json.JSONObject) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            try {
+                personalizationSettings = hostEngine.savePersonalization(host, patch)
+                showNotice("个性化设置已同步到电脑")
+            } catch (e: Exception) {
+                showNotice("保存失败：${friendlyError(e)}")
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun saveApprovalSettingsPatch(patch: org.json.JSONObject) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            try {
+                approvalSettings = hostEngine.saveApprovalSettings(host, patch)
+                showNotice("权限规则已保存")
+            } catch (e: Exception) {
+                showNotice("保存失败：${friendlyError(e)}")
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun saveNotificationSettingsPatch(patch: org.json.JSONObject) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            try {
+                notificationSettings = hostEngine.saveNotificationSettings(host, patch)
+                showNotice("通知设置已保存")
+            } catch (e: Exception) {
+                showNotice("保存失败：${friendlyError(e)}")
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun loadUsageForMonth(month: String?) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            settingsError = ""
+            try {
+                val modelNames = hostModels.associate { it.id to it.displayName }
+                val sessionNames = conversations.filter { it.sessionId.isNotBlank() }.associate { it.sessionId to it.title }
+                usageSummary = hostEngine.loadUsage(host, modelNames, sessionNames, month)
+            } catch (e: Exception) {
+                settingsError = friendlyError(e)
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun triggerHostTestNotification() {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.sendTestNotification(host)
+                showNotice("已发送测试通知，请查看动态")
+                refreshFeed(host)
+            } catch (e: Exception) {
+                showNotice("发送失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun searchMemory(kind: String, query: String) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            try {
+                memoryOverview = hostEngine.loadMemory(host, kind, query)
+            } catch (e: Exception) {
+                settingsError = friendlyError(e)
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun revokeHostDevice(deviceId: String) {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.revokeDevice(host, deviceId)
+                hostDevices = hostEngine.listDevices(host)
+                showNotice("已下线该设备")
+            } catch (e: Exception) {
+                showNotice("操作失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun restoreArchivedSession(sessionId: String) {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.unarchiveSession(host, sessionId)
+                archivedSessions = hostEngine.listArchivedSessions(host)
+                conversations = hostEngine.listChats(host) + conversations.filter { it.isPhone }
+                showNotice("已恢复对话")
+            } catch (e: Exception) {
+                showNotice("恢复失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun deleteArchivedSession(sessionId: String) {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.deleteRemoteSession(host, sessionId)
+                archivedSessions = hostEngine.listArchivedSessions(host)
+                showNotice("已删除归档对话")
+            } catch (e: Exception) {
+                showNotice("删除失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun restartHostComponent(component: String) {
+        val host = activeHost ?: return
+        scope.launch {
+            settingsLoading = true
+            try {
+                hostEngine.restartSystemComponent(host, component)
+                systemStatus = hostEngine.loadSystemStatus(host)
+                showNotice("已重启组件")
+            } catch (e: Exception) {
+                showNotice("重启失败：${friendlyError(e)}")
+            } finally {
+                settingsLoading = false
+            }
+        }
+    }
+
+    fun savePhoneService(
+        name: String,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        interfaceType: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        scope.launch {
+            modelBusy = true
+            try {
+                val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+                phoneEngine.addOrUpdateService(
+                    scope = phoneScope,
+                    name = name,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelId = modelId,
+                    interfaceType = interfaceType,
+                )
+                refreshPhoneModels(phoneScope)
+                showAddServiceSheet = false
+                showNotice("手机模型服务已保存")
+                onSuccess()
+            } catch (e: Exception) {
+                onError(friendlyError(e))
+            } finally {
+                modelBusy = false
+            }
+        }
+    }
+
+    fun removePhoneService(serviceId: String) {
+        scope.launch {
+            val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+            withContext(Dispatchers.IO) { phoneEngine.removeService(phoneScope, serviceId) }
+            refreshPhoneModels(phoneScope)
+            showNotice("已移除模型服务")
+        }
+    }
+
+    fun testActivePhoneModel() {
+        scope.launch {
+            modelBusy = true
+            modelTestResult = null
+            try {
+                val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
+                val reply = phoneEngine.testActiveModel(phoneScope)
+                val msg = "连通性测试成功：$reply"
+                modelTestResult = true to msg
+                showNotice(msg)
+            } catch (e: Exception) {
+                val msg = "测试失败：${friendlyError(e)}"
+                modelTestResult = false to msg
+                showNotice(msg)
+            } finally {
+                modelBusy = false
+            }
+        }
+    }
+
+    // ---- WeftMate Cloud Login & One-Tap Computer Connect (Zero QR / Zero URL) ----
+
+    fun requestCloudEmailCode(email: String) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                cloudAuthEngine.requestEmailLoginCode(email)
+                cloudCodeSent = true
+                cloudNeedsDeviceConfirm = false
+                showNotice("6 位验证码已发送到邮箱，请查收")
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    fun verifyCloudEmailCode(code: String) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                val session = if (cloudNeedsDeviceConfirm) {
+                    cloudAuthEngine.confirmNewDeviceCode(code)
+                } else {
+                    cloudAuthEngine.confirmEmailLoginCode(code)
+                }
+                cloudSession = session
+                cloudCodeSent = false
+                cloudNeedsDeviceConfirm = false
+                onCloudSignedInAutoConnect()
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    fun loginCloudPassword(email: String, password: String) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                when (val outcome = cloudAuthEngine.loginWithPassword(email, password)) {
+                    is CloudPasswordLoginOutcome.ConfirmationRequired -> {
+                        cloudNeedsDeviceConfirm = true
+                        cloudCodeSent = true
+                        showNotice("首次在这台设备登录，请输入邮箱收到的 6 位确认码")
+                    }
+                    is CloudPasswordLoginOutcome.Authenticated -> {
+                        cloudSession = outcome.session
+                        cloudCodeSent = false
+                        cloudNeedsDeviceConfirm = false
+                        onCloudSignedInAutoConnect()
+                    }
+                }
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    fun resetCloudLoginStep() {
+        cloudCodeSent = false
+        cloudNeedsDeviceConfirm = false
+        authError = ""
+    }
+
+    private suspend fun onCloudSignedInAutoConnect() {
+        val list = runCatching { cloudAuthEngine.listComputers() }.getOrDefault(emptyList())
+        cloudComputers = list
+        val online = list.filter { it.online }
+        if (online.size == 1) {
+            connectCloudComputerInternal(online.first())
+        } else if (online.isEmpty()) {
+            showNotice("账号已登录，但暂无在线电脑（请确认电脑端 WeftMate 已打开）")
+        } else {
+            showNotice("账号已登录，请点选要连接的电脑")
+        }
+    }
+
+    fun refreshCloudComputers(silent: Boolean = false) {
+        if (cloudSession == null) return
+        scope.launch {
+            if (!silent) authBusy = true
+            try {
+                cloudComputers = cloudAuthEngine.listComputers()
+            } catch (e: Exception) {
+                if (!silent) authError = friendlyError(e)
+            } finally {
+                if (!silent) authBusy = false
+            }
+        }
+    }
+
+    fun connectCloudComputer(computer: CloudComputer) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                connectCloudComputerInternal(computer)
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    private suspend fun connectCloudComputerInternal(computer: CloudComputer) {
+        val identity = cloudAuthEngine.connectToComputer(computer.hostId)
+        activeHost = identity
+        chatTarget = ChatTarget.Computer
+        val ownerKey = Endpoints.ownerKey(identity.origin, identity.ownerId)
+        connection = ConnectionSummary(
+            isComputerConnected = true,
+            isOnline = true,
+            hostName = computer.name,
+            hostOrigin = identity.origin,
+            username = cloudSession?.email?.ifBlank { identity.username } ?: identity.username,
+            ownerKey = ownerKey,
+            hostId = identity.hostId,
+            authSource = "cloud",
+        )
+        showConnectSheet = false
+        refreshPhoneModels(resolvedPhoneScope())
+        refreshHostSession(identity)
+        showNotice("已连接到 ${computer.name}")
+    }
+
+    fun signOutCloudAccount() {
+        scope.launch {
+            cloudAuthEngine.signOutCloud()
+            cloudSession = null
+            cloudComputers = emptyList()
+            cloudCodeSent = false
+            cloudNeedsDeviceConfirm = false
+            hostEngine.logout()
+            enterPhoneLocalMode()
+            showNotice("已退出 WeftMate 账号")
+        }
+    }
+
+    // ---- Computer Auth & Pairing ----
+
+    fun connectComputerLogin(origin: String, username: String, password: String) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                prefs.setLastHostOrigin(origin)
+                lastHostOrigin = origin.trim()
+                val identity = hostEngine.login(origin, username, password)
+                activeHost = identity
+                chatTarget = ChatTarget.Computer
+                val ownerKey = Endpoints.ownerKey(identity.origin, identity.ownerId)
+                connection = ConnectionSummary(
+                    isComputerConnected = true,
+                    isOnline = true,
+                    hostName = "这台电脑",
+                    hostOrigin = identity.origin,
+                    username = identity.username,
+                    ownerKey = ownerKey,
+                    hostId = identity.hostId,
+                    authSource = identity.authSource,
+                )
+                showConnectSheet = false
+                refreshPhoneModels(resolvedPhoneScope())
+                refreshHostSession(identity)
+                showNotice("已连接到电脑")
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    fun connectComputerRegister(origin: String, username: String, password: String, displayName: String) {
+        scope.launch {
+            authBusy = true
+            authError = ""
+            try {
+                prefs.setLastHostOrigin(origin)
+                lastHostOrigin = origin.trim()
+                val identity = hostEngine.register(origin, username, password, displayName)
+                activeHost = identity
+                chatTarget = ChatTarget.Computer
+                val ownerKey = Endpoints.ownerKey(identity.origin, identity.ownerId)
+                connection = ConnectionSummary(
+                    isComputerConnected = true,
+                    isOnline = true,
+                    hostName = "这台电脑",
+                    hostOrigin = identity.origin,
+                    username = identity.username,
+                    ownerKey = ownerKey,
+                    hostId = identity.hostId,
+                    authSource = identity.authSource,
+                )
+                showConnectSheet = false
+                refreshPhoneModels(resolvedPhoneScope())
+                refreshHostSession(identity)
+                showNotice("注册并连接成功")
+            } catch (e: Exception) {
+                authError = friendlyError(e)
+            } finally {
+                authBusy = false
+            }
+        }
+    }
+
+    fun parsePairingCode(input: String): ParsedPairingInfo? {
+        return try {
+            authError = ""
+            val parsed = hostEngine.parsePairingInput(input)
+            lastHostOrigin = parsed.origin
+            prefs.setLastHostOrigin(parsed.origin)
+            parsed
+        } catch (e: Exception) {
+            authError = "配对码格式无效，请确认已复制完整配对链接或 wm1. 文本"
+            null
+        }
+    }
+
+    fun disconnectComputer() {
+        scope.launch {
+            hostEngine.logout()
+            enterPhoneLocalMode()
+            showNotice("已断开电脑连接，切换为本机使用")
+        }
+    }
+
+    // ---- Secondary Tabs (Feed / Goals / Library) ----
+
+    fun refreshSecondaryTabs() {
+        val host = activeHost ?: return
+        scope.launch { refreshFeed(host) }
+        scope.launch { refreshGoals(host) }
+        scope.launch { refreshLibrary(host) }
+        scope.launch {
+            runCatching { hostEngine.loadPersonalization(host) }.getOrNull()?.let {
+                personalizationSettings = it
+            }
+        }
+    }
+
+    fun refreshFeed(host: HostIdentity? = activeHost, force: Boolean = true) {
+        if (host == null) return
+        if (!force && feedItems.isNotEmpty() && System.currentTimeMillis() - lastFeedLoadedAt < 15_000L) return
+        scope.launch {
+            feedLoading = feedItems.isEmpty()
+            try {
+                feedItems = hostEngine.listActivity(host)
+                lastFeedLoadedAt = System.currentTimeMillis()
+            } catch (_: Exception) {
+                // Keep existing state
+            } finally {
+                feedLoading = false
+            }
+        }
+    }
+
+    fun markFeedItemRead(item: FeedItem) {
+        val host = activeHost ?: return
+        scope.launch {
+            runCatching { hostEngine.markActivityRead(host, item.id) }
+            feedItems = feedItems.map { if (it.id == item.id) it.copy(read = true) else it }
+            if (item.chatId.isNotBlank()) {
+                conversations.firstOrNull { it.id == item.chatId }?.let {
+                    openConversation(it)
+                    currentTab = AppTab.Chat
+                }
+            }
+        }
+    }
+
+    fun markAllFeedRead() {
+        val host = activeHost ?: return
+        scope.launch {
+            runCatching { hostEngine.markActivityRead(host, null) }
+            feedItems = feedItems.map { it.copy(read = true) }
+        }
+    }
+
+    fun refreshGoals(host: HostIdentity? = activeHost, force: Boolean = true) {
+        if (host == null) return
+        if (!force && (goals.isNotEmpty() || schedules.isNotEmpty()) && System.currentTimeMillis() - lastGoalsLoadedAt < 15_000L) return
+        scope.launch {
+            goalsLoading = goals.isEmpty() && schedules.isEmpty()
+            try {
+                val (g, s) = hostEngine.listGoalsAndSchedules(host)
+                goals = g
+                schedules = s
+                lastGoalsLoadedAt = System.currentTimeMillis()
+            } catch (_: Exception) {
+            } finally {
+                goalsLoading = false
+            }
+        }
+    }
+
+    fun addGoal(title: String, summary: String) {
+        val host = activeHost ?: return
+        if (title.isBlank()) return
+        scope.launch {
+            try {
+                val hostId = connection.hostId.ifBlank { host.hostId }
+                val sid = activeConversation?.takeIf { !it.isPhone }?.sessionId
+                    ?.ifBlank { conversations.firstOrNull { !it.isPhone && it.sessionId.isNotBlank() }?.sessionId.orEmpty() }
+                    .orEmpty()
+                val modelId = selectedModel?.takeIf { it.source == "host" }?.id.orEmpty()
+                hostEngine.createGoal(host, hostId, sid, modelId, title, summary)
+                refreshGoals(host, force = true)
+                showNotice("已创建目标")
+            } catch (e: Exception) {
+                showNotice("创建目标失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun completeGoal(goal: GoalItem) {
+        val host = activeHost ?: return
+        scope.launch {
+            try {
+                hostEngine.completeGoal(host, goal)
+                refreshGoals(host, force = true)
+                showNotice("目标已标记完成")
+            } catch (e: Exception) {
+                showNotice("操作失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun toggleSchedule(item: ScheduleItem) {
+        val host = activeHost ?: return
+        scope.launch {
+            runCatching { hostEngine.toggleSchedule(host, item) }
+            refreshGoals(host)
+        }
+    }
+
+    fun refreshLibrary(host: HostIdentity? = activeHost, query: String = "", force: Boolean = true) {
+        if (host == null) return
+        if (!force && query.isBlank() && libraryItems.isNotEmpty() && System.currentTimeMillis() - lastLibraryLoadedAt < 15_000L) return
+        scope.launch {
+            libraryLoading = libraryItems.isEmpty()
+            try {
+                libraryItems = hostEngine.listLibrary(host, query)
+                if (query.isBlank()) lastLibraryLoadedAt = System.currentTimeMillis()
+            } catch (_: Exception) {
+            } finally {
+                libraryLoading = false
+            }
+        }
+    }
+
+    fun openLibraryPreview(item: LibraryItem) {
+        val host = activeHost ?: return
+        scope.launch {
+            previewTitle = item.title
+            previewImageBytes = null
+            previewContent = "正在读取…"
+            try {
+                val res = hostEngine.previewLibraryItem(host, item.id)
+                if (res.kind == "image" && res.imageBytes != null) {
+                    previewImageBytes = res.imageBytes
+                    previewContent = ""
+                } else {
+                    previewImageBytes = null
+                    previewContent = res.text
+                }
+            } catch (e: Exception) {
+                previewImageBytes = null
+                previewContent = "无法读取预览：${friendlyError(e)}"
+            }
+        }
+    }
+
+    fun closeLibraryPreview() {
+        previewTitle = null
+        previewContent = null
+        previewImageBytes = null
+    }
+
+    fun dispose() {
+        hostPollJob?.cancel()
+        sendJob?.cancel()
+        hostEngine.cancelPoll()
+        phoneEngine.stopActiveReply()
+    }
+}
+
+fun friendlyError(error: Throwable): String {
+    if (error is ApiFailure) {
+        return when (error.safeCode) {
+            "MODEL_NOT_CONFIGURED" -> "还没有配置可用模型，请先添加 API 服务或连接电脑。"
+            "MODEL_UPSTREAM_ERROR" -> "模型服务返回错误（HTTP ${error.status}），请检查 API Key 或模型名称。"
+            "MODEL_EMPTY_REPLY" -> "模型没有返回内容，请重试。"
+            "MODEL_IMAGE_UNSUPPORTED" -> "当前模型不支持图片附件，请更换支持视觉的模型。"
+            "MODEL_CONTEXT_TOO_LARGE" -> "上下文内容过长，请新建对话后再试。"
+            "UNAUTHORIZED", "LOGIN_REQUIRED" -> "登录凭据无效或已过期，请重新登录。"
+            "INVALID_CREDENTIALS" -> "用户名或密码不正确。"
+            "HOST_PIN_MISMATCH" -> "电脑证书指纹与已保存记录不一致，已阻止连接。"
+            "NETWORK", "NETWORK_UNAVAILABLE" -> "网络连接不可用，请检查地址与网络状态。"
+            "TIMEOUT" -> "请求超时，请检查电脑是否在线后重试。"
+            "PAIRING_INVALID" -> "配对码无效或已损坏。"
+            "INVALID_EMAIL" -> "请输入有效的邮箱地址。"
+            "INVALID_LOGIN_CODE", "CODE_INVALID" -> "6 位验证码不对或已过期，请重试。"
+            "CHALLENGE_INVALID" -> "验证码已失效，请重新获取。"
+            "RATE_LIMITED", "LOGIN_RATE_LIMITED" -> "操作太频繁，请稍等 1 分钟后再试。"
+            "COMPUTER_OFFLINE" -> "这台电脑当前不在线，请确认电脑端 WeftMate 已启动。"
+            "RELAY_UNAVAILABLE" -> "远程通道暂不可用，请确认电脑端已开启远程连接。"
+            "OPAQUE_REQUIRED" -> "该账号已开启安全密码模式，请改用「邮箱验证码登录」。"
+            "HTTP_401" -> "API Key 无效或无权限（HTTP 401），请检查密钥是否正确。"
+            "HTTP_402" -> "模型账户余额不足（HTTP 402），请先充值或更换服务。"
+            "HTTP_404" -> "模型接口地址或模型 ID 不存在（HTTP 404），请核对配置。"
+            "HTTP_429" -> "请求过于频繁或触发限流（HTTP 429），请稍后再试。"
+            else -> "操作未完成（${error.safeCode}）"
+        }
+    }
+    if (error is IllegalArgumentException) {
+        return "输入格式有误，请检查服务地址（需以 https:// 开头，调试时支持 http://127.0.0.1）和必填项。"
+    }
+    val raw = error.message?.trim().orEmpty()
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("connection closed") || lower.contains("connection reset") || lower.contains("handshake") ->
+            "连接在握手时被中断（$raw），请检查当前网络、代理或 DNS 设置后重试。"
+        lower.contains("unable to resolve host") || lower.contains("unknownhost") ->
+            "无法解析服务域名，请检查网络连接或服务地址。"
+        lower.contains("timed out") || lower.contains("timeout") ->
+            "连接超时，请检查网络或代理状态后重试。"
+        raw.isNotBlank() -> raw.take(120)
+        else -> "请求失败，请稍后重试。"
+    }
+}

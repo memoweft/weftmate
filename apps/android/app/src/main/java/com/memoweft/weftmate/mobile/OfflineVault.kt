@@ -26,6 +26,10 @@ import javax.crypto.spec.SecretKeySpec
 
 /** The phone container owns original conversations; a computer's replica reset
  * must not erase those originals before the webpage persists its new state. */
+internal fun requireOfflineVaultSize(value: JSONObject) {
+    require(value.toString().toByteArray(Charsets.UTF_8).size <= 8 * 1024 * 1024)
+}
+
 internal fun offlineOpeningState(previous: JSONObject, reset: Boolean, phoneSource: Boolean): JSONObject =
     if (reset && !phoneSource) JSONObject().put("snapshot", JSONObject.NULL).put("turns", JSONArray()).put("conversations", JSONArray())
     else previous

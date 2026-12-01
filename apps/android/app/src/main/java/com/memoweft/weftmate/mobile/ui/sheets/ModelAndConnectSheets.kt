@@ -1,0 +1,733 @@
+package com.memoweft.weftmate.mobile.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.memoweft.weftmate.mobile.R
+import com.memoweft.weftmate.mobile.core.BUILTIN_MODEL_PRESETS
+import com.memoweft.weftmate.mobile.core.ChatTarget
+import com.memoweft.weftmate.mobile.core.ModelOption
+import com.memoweft.weftmate.mobile.core.ParsedPairingInfo
+import com.memoweft.weftmate.mobile.core.WeftAppState
+import com.memoweft.weftmate.mobile.ui.components.WeftActionPill
+import com.memoweft.weftmate.mobile.ui.components.WeftStatusDot
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelPickerBottomSheet(
+    state: WeftAppState,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeSection by remember(state.chatTarget, state.connection.isComputerConnected) {
+        mutableStateOf(if (state.isUsingComputer) ChatTarget.Computer else ChatTarget.Phone)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            state.modelTestResult = null
+            onDismiss()
+        },
+        sheetState = sheetState,
+        containerColor = scheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择运行端与模型", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    onDismiss()
+                    state.showAddServiceSheet = true
+                }) {
+                    Text("+ 添加手机模型")
+                }
+            }
+
+            // Unified 2-segment Computer <-> Phone Switcher right inside the sheet
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = scheme.surfaceVariant.copy(alpha = 0.8f),
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val compSelected = activeSection == ChatTarget.Computer
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { activeSection = ChatTarget.Computer },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (compSelected) scheme.surface else scheme.surfaceVariant.copy(alpha = 0f),
+                        shadowElevation = if (compSelected) 1.dp else 0.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (state.connection.isComputerConnected) {
+                                WeftStatusDot(online = state.connection.isOnline)
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.wm_pc),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (compSelected) scheme.secondary else scheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                text = if (state.connection.isComputerConnected) state.connection.hostName else "电脑端",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (compSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (compSelected) scheme.onSurface else scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    val phoneSelected = activeSection == ChatTarget.Phone
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { activeSection = ChatTarget.Phone },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (phoneSelected) scheme.surface else scheme.surfaceVariant.copy(alpha = 0f),
+                        shadowElevation = if (phoneSelected) 1.dp else 0.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.wm_phone),
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (phoneSelected) scheme.secondary else scheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                text = "手机直连",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (phoneSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (phoneSelected) scheme.onSurface else scheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeSection == ChatTarget.Computer) {
+                if (state.connection.isComputerConnected && state.hostModels.isNotEmpty()) {
+                    val grouped = state.hostModels.groupBy { it.providerName }
+                    grouped.forEach { (provider, items) ->
+                        if (grouped.size > 1) {
+                            Text(
+                                text = provider,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        items.forEach { option ->
+                            ModelOptionRow(
+                                option = option.copy(selected = state.isUsingComputer && option.selected),
+                                onSelect = { state.selectModel(option) },
+                            )
+                        }
+                    }
+                } else {
+                    val onlineComputer = state.cloudComputers.firstOrNull { it.online }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = if (onlineComputer != null) "电脑 ${onlineComputer.name} 在线" else "连接你的 WeftMate 电脑",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "连接电脑后可直接调用电脑端模型、查看项目文件与处理审批；你添加的手机模型也会一直保留，随时可切回。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onlineComputer != null) {
+                                    Button(
+                                        onClick = {
+                                            onDismiss()
+                                            state.connectCloudComputer(onlineComputer)
+                                        },
+                                        enabled = !state.authBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(if (state.authBusy) "正在连接…" else "一键连回 ${onlineComputer.name}")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        state.showConnectSheet = true
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(if (onlineComputer != null) "切换其他电脑" else "连接电脑")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (state.phoneModels.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("还没有配置手机直连模型", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "支持 DeepSeek、小米 MiMo、OpenAI、Claude、通义千问等标准 API，密钥加密保存在本机。切换手机直连不会断开电脑。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    state.showAddServiceSheet = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("立即添加手机模型")
+                            }
+                        }
+                    }
+                } else {
+                    state.phoneModels.forEach { option ->
+                        ModelOptionRow(
+                            option = option.copy(selected = !state.isUsingComputer && option.selected),
+                            onSelect = { state.selectModel(option) },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { state.testActivePhoneModel() },
+                        enabled = !state.modelBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (state.modelBusy) "正在测试连通性…" else "测试当前手机模型连通性")
+                    }
+                    state.modelTestResult?.let { (ok, msg) ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (ok) scheme.secondaryContainer else scheme.errorContainer,
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) scheme.onSecondaryContainer else scheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ModelOptionRow(
+    option: ModelOption,
+    onSelect: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect),
+        shape = RoundedCornerShape(12.dp),
+        color = if (option.selected) scheme.primaryContainer else scheme.background,
+        border = BorderStroke(1.dp, if (option.selected) scheme.primary.copy(alpha = 0.4f) else scheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                painter = painterResource(if (option.source == "host") R.drawable.wm_pc else R.drawable.wm_model),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = scheme.onSurfaceVariant,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(option.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val sub = buildString {
+                    append(option.providerName)
+                    val modelSlug = option.endpoint.ifBlank { option.id }
+                    if (modelSlug.isNotBlank() && !modelSlug.startsWith("private-model-") && modelSlug != option.displayName) {
+                        append(" · ")
+                        append(modelSlug)
+                    }
+                    if (option.supportsVision) append(" · 识图")
+                    if (option.supportsThinking) append(" · 思考")
+                }
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (option.selected) {
+                Icon(
+                    painter = painterResource(R.drawable.wm_check),
+                    contentDescription = "已选中",
+                    modifier = Modifier.size(18.dp),
+                    tint = scheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddModelServiceBottomSheet(
+    state: WeftAppState,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedPreset by remember { mutableStateOf(BUILTIN_MODEL_PRESETS.first()) }
+    var name by remember { mutableStateOf(selectedPreset.name) }
+    var baseUrl by remember { mutableStateOf(selectedPreset.baseUrl) }
+    var modelId by remember { mutableStateOf(selectedPreset.defaultModel) }
+    var apiKey by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            state.modelTestResult = null
+            onDismiss()
+        },
+        sheetState = sheetState,
+        containerColor = scheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("添加手机模型服务", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BUILTIN_MODEL_PRESETS.forEach { preset ->
+                    WeftActionPill(
+                        label = preset.name,
+                        selected = selectedPreset.id == preset.id,
+                        onClick = {
+                            selectedPreset = preset
+                            name = preset.name
+                            baseUrl = preset.baseUrl
+                            modelId = preset.defaultModel
+                            errorText = ""
+                        },
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("服务名称") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = { baseUrl = it },
+                label = { Text("接口地址 (Base URL)") },
+                placeholder = { Text("https://api.deepseek.com/v1") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = modelId,
+                onValueChange = { modelId = it },
+                label = { Text("默认模型 ID") },
+                placeholder = { Text("deepseek-chat") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("API Key（本地硬件加密保存）") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (errorText.isNotBlank()) {
+                Text(errorText, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+            }
+
+            Button(
+                onClick = {
+                    if (baseUrl.isBlank() || apiKey.isBlank()) {
+                        errorText = "请填写接口地址和 API Key"
+                        return@Button
+                    }
+                    errorText = ""
+                    state.savePhoneService(
+                        name = name.ifBlank { selectedPreset.name },
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        interfaceType = selectedPreset.interfaceType,
+                        onSuccess = onDismiss,
+                        onError = { errorText = it },
+                    )
+                },
+                enabled = !state.modelBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                if (state.modelBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.onPrimary)
+                } else {
+                    Text("保存并启用")
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectComputerBottomSheet(
+    state: WeftAppState,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var loginWithPassword by remember { mutableStateOf(false) }
+    var showLocalAdvanced by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf(state.cloudSession?.email.orEmpty()) }
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+
+    // Local direct fallback fields (hidden by default)
+    var isLocalRegister by remember { mutableStateOf(false) }
+    var hostUrl by remember { mutableStateOf(state.lastHostOrigin.ifBlank { "http://127.0.0.1:4177" }) }
+    var localUser by remember { mutableStateOf("") }
+    var localPass by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            state.modelTestResult = null
+            onDismiss()
+        },
+        sheetState = sheetState,
+        containerColor = scheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("连接你的电脑", style = MaterialTheme.typography.titleMedium)
+
+            val session = state.cloudSession
+            if (session != null) {
+                // Already signed into WeftMate Cloud -> show one-tap computer picker!
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = scheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.wm_user), null, modifier = Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(session.email.ifBlank { "WeftMate 账号" }, style = MaterialTheme.typography.titleSmall)
+                            Text("免扫码 · 已登录云账号", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { state.refreshCloudComputers() }, enabled = !state.authBusy) {
+                            Text("刷新")
+                        }
+                    }
+                }
+
+                Text("选择要连接的电脑", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                if (state.cloudComputers.isEmpty()) {
+                    Text(
+                        text = "暂未发现绑定电脑。请在 Windows 电脑端 WeftMate 中登录同一个邮箱账号，然后点上方「刷新」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                } else {
+                    state.cloudComputers.forEach { pc ->
+                        val isConnected = state.connection.isComputerConnected && state.connection.hostId == pc.hostId
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !state.authBusy) { state.connectCloudComputer(pc) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isConnected) scheme.primaryContainer else scheme.background,
+                            border = BorderStroke(1.dp, if (isConnected) scheme.primary.copy(alpha = 0.45f) else scheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.wm_pc), null, modifier = Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pc.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = if (pc.online) "在线 · 点击直接连接" else "当前离线",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (pc.online) scheme.tertiary else scheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (isConnected) {
+                                    Icon(painterResource(R.drawable.wm_check), "已连接", modifier = Modifier.size(18.dp), tint = scheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.authError.isNotBlank()) {
+                    Text(state.authError, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (state.connection.isComputerConnected) {
+                        TextButton(onClick = {
+                            state.disconnectComputer()
+                            onDismiss()
+                        }) { Text("切回本机使用") }
+                    }
+                    TextButton(onClick = { state.signOutCloudAccount() }) {
+                        Text("退出云账号", color = scheme.error)
+                    }
+                }
+            } else {
+                // Not signed in -> simple Email + 6-digit code (default) or Password login
+                Text(
+                    text = "登录与电脑端相同的 WeftMate 邮箱账号，即可自动发现并连接电脑，无需扫码或填写地址。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WeftActionPill("邮箱验证码登录", iconRes = R.drawable.wm_mail, selected = !loginWithPassword) {
+                        loginWithPassword = false
+                        state.resetCloudLoginStep()
+                    }
+                    WeftActionPill("密码登录", iconRes = R.drawable.wm_key, selected = loginWithPassword) {
+                        loginWithPassword = true
+                        state.resetCloudLoginStep()
+                    }
+                }
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("WeftMate 账号邮箱") },
+                    placeholder = { Text("name@example.com") },
+                    singleLine = true,
+                    enabled = !state.cloudCodeSent,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (loginWithPassword && !state.cloudCodeSent) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (state.cloudCodeSent) {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                        label = { Text(if (state.cloudNeedsDeviceConfirm) "新设备 6 位邮箱确认码" else "6 位邮箱验证码") },
+                        placeholder = { Text("输入收到的 6 位数字") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (state.authError.isNotBlank()) {
+                    Text(state.authError, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                }
+
+                if (!state.cloudCodeSent) {
+                    Button(
+                        onClick = {
+                            if (loginWithPassword) {
+                                state.loginCloudPassword(email, password)
+                            } else {
+                                state.requestCloudEmailCode(email)
+                            }
+                        },
+                        enabled = !state.authBusy && email.contains('@') && (!loginWithPassword || password.isNotEmpty()),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        if (state.authBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.onPrimary)
+                        } else {
+                            Text(if (loginWithPassword) "登录并连接电脑" else "发送 6 位验证码")
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = { state.verifyCloudEmailCode(code) },
+                        enabled = !state.authBusy && code.length == 6,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        if (state.authBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = scheme.onPrimary)
+                        } else {
+                            Text("验证并自动连接电脑")
+                        }
+                    }
+                    TextButton(onClick = {
+                        code = ""
+                        state.resetCloudLoginStep()
+                    }) {
+                        Text("修改邮箱或重新发送")
+                    }
+                }
+            }
+
+            HorizontalDivider(color = scheme.outlineVariant)
+
+            // Quiet collapsible advanced local-URL section (only for local/offline developers)
+            TextButton(onClick = { showLocalAdvanced = !showLocalAdvanced }) {
+                Text(if (showLocalAdvanced) "收起：高级（局域网 / 本机直连）" else "高级：局域网 / 本机地址直连")
+            }
+
+            if (showLocalAdvanced) {
+                OutlinedTextField(
+                    value = hostUrl,
+                    onValueChange = { hostUrl = it },
+                    label = { Text("电脑服务地址") },
+                    placeholder = { Text("https://... 或 http://127.0.0.1:4177") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = localUser,
+                    onValueChange = { localUser = it },
+                    label = { Text("本机用户名") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = localPass,
+                    onValueChange = { localPass = it },
+                    label = { Text("本机密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (isLocalRegister) state.connectComputerRegister(hostUrl, localUser, localPass, "")
+                            else state.connectComputerLogin(hostUrl, localUser, localPass)
+                        },
+                        enabled = !state.authBusy && hostUrl.isNotBlank() && localUser.isNotBlank() && localPass.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(if (isLocalRegister) "创建并直连" else "直连登录")
+                    }
+                    TextButton(onClick = { isLocalRegister = !isLocalRegister }) {
+                        Text(if (isLocalRegister) "改用已有账号" else "注册本机账号")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}

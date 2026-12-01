@@ -5,7 +5,11 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** All remote session commands pass through one durable, owner-scoped request ledger. */
-internal class SharedChat(private val store: LocalStore, private val api: PersonalApi,
+internal fun sharedSendRejected(error: Exception): Boolean = error is ApiFailure &&
+    (error.status in setOf(400, 401, 403, 404, 422) ||
+        error.safeCode in setOf("SESSION_READ_ONLY", "SESSION_UNAVAILABLE", "MODEL_UNAVAILABLE", "REQUEST_CONFLICT", "INVALID_REQUEST", "CHAT_UNAVAILABLE"))
+
+class SharedChat(private val store: LocalStore, private val api: PersonalApi,
     private val attachments: AttachmentStore? = null) {
     private val sessionIdPattern = Regex("[A-Za-z0-9_-]{1,128}")
     private val requestIdPattern = Regex("[A-Za-z0-9_.:-]{1,128}")

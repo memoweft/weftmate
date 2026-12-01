@@ -109,7 +109,7 @@ flowchart TD
 |---|---|
 | 桌面与远程网页 | [personal-access-ui/index.mjs](../src/personal-access-ui/index.mjs) 提供固定静态资源；`personal-access-ui/` 管呈现，[ui-core/](../src/ui-core/) 管共用状态、请求、历史与动作 |
 | 手机网页与安卓内置网页 | [apps/mobile-ui/www/](../apps/mobile-ui/www/) 保留页面母版；共用功能副本由 [build-ui-core.mjs](../apps/mobile-ui/src/build-ui-core.mjs) 从 `src/ui-core/` 生成，修改源头后生成 |
-| 安卓原生 | [NativeActivity.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/NativeActivity.kt) 继承 [HybridActivity.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/HybridActivity.kt) 的现役接线；[Network.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/Network.kt) 限定业务路径，原生聊天由 `NativeChatModel` 管理 |
+| 安卓原生 | [NativeActivity.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/NativeActivity.kt) 纯原生 Jetpack Compose 入口（零 WebView）；[Network.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/Network.kt) 限定业务路径，由 [WeftAppState.kt](../apps/android/app/src/main/java/com/memoweft/weftmate/mobile/core/WeftAppState.kt) 与原生引擎直接管理本机直连与电脑同步 |
 | 苹果三端 | [apps/apple/UI/](../apps/apple/UI/) 共用呈现与模型，[WeftMateCore](../apps/apple/Packages/WeftMateCore/) 共用协议、存储与逻辑；`iOS/`、`macOS/`、`watchOS/` 承担平台行为 |
 | 同步与离线 | [personal-sync/](../src/personal-sync/) 保存账户与设备来源事件；[personal-offline/](../src/personal-offline/) 管加密副本、删除代次与补交。同步事实不重新派发电脑动作 |
 | 云与中继 | [personal-cloud/](../src/personal-cloud/)、[personal-relay/](../src/personal-relay/) 接 [services/cloud/](../services/cloud/)；账号、设备目录、连接、密文暂存与备份按各自协议工作。源码与实际部署须分别核验 |

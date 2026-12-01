@@ -551,6 +551,30 @@ class LocalStore(context: Context, databaseName: String = "weftmate-mobile.db") 
         LocalConversation(id, bounded, owner, createdAt)
     }
 
+    @Synchronized fun renameConversation(conversationId: String, owner: String?, title: String) = write { db ->
+        val bounded = title.trim().take(120).ifBlank { "新对话" }
+        if (owner == null) {
+            db.execSQL("UPDATE conversations SET title=? WHERE id=? AND owner_key IS NULL", arrayOf(bounded, conversationId))
+        } else {
+            db.execSQL("UPDATE conversations SET title=? WHERE id=? AND owner_key=?", arrayOf(bounded, conversationId, owner))
+        }
+    }
+
+    @Synchronized fun deleteConversation(conversationId: String, owner: String?) = write { db ->
+        val allowed = if (owner == null) {
+            db.rawQuery("SELECT 1 FROM conversations WHERE id=? AND owner_key IS NULL", arrayOf(conversationId)).use { it.moveToFirst() }
+        } else {
+            db.rawQuery("SELECT 1 FROM conversations WHERE id=? AND owner_key=?", arrayOf(conversationId, owner)).use { it.moveToFirst() }
+        }
+        if (!allowed) return@write
+        db.execSQL("DELETE FROM messages WHERE conversation_id=?", arrayOf(conversationId))
+        db.execSQL("DELETE FROM turns WHERE conversation_id=?", arrayOf(conversationId))
+        db.execSQL("DELETE FROM message_thumbnails WHERE conversation_id=?", arrayOf(conversationId))
+        db.execSQL("DELETE FROM message_images WHERE conversation_id=?", arrayOf(conversationId))
+        db.execSQL("DELETE FROM events WHERE conversation_id=?", arrayOf(conversationId))
+        db.execSQL("DELETE FROM conversations WHERE id=?", arrayOf(conversationId))
+    }
+
     @Synchronized fun addMessage(conversationId: String, role: String, text: String, turnId: String? = null,
         thumbnails: List<MessageThumbnail> = emptyList(), images: List<ChatAttachment> = emptyList()): String = write { db ->
         require(role == "user" || role == "assistant")

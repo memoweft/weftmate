@@ -1,0 +1,1338 @@
+package com.memoweft.weftmate.mobile.ui.chat
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.memoweft.weftmate.mobile.R
+import com.memoweft.weftmate.mobile.core.ApprovalItem
+import com.memoweft.weftmate.mobile.core.ApprovalMode
+import com.memoweft.weftmate.mobile.core.ChatTarget
+import com.memoweft.weftmate.mobile.core.QuestionItem
+import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.WeftAppState
+import com.memoweft.weftmate.mobile.ui.components.WeftActionPill
+import com.memoweft.weftmate.mobile.ui.components.WeftMarkdown
+import com.memoweft.weftmate.mobile.ui.components.WeftStatusDot
+
+@Composable
+fun ChatScreen(
+    state: WeftAppState,
+    onPickAttachment: () -> Unit,
+    onVoiceInput: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val listState = rememberLazyListState()
+    val expandedProgress = remember { mutableStateMapOf<String, Boolean>() }
+
+    val timeline = state.timeline
+    val lastRow = timeline.lastOrNull()
+    val lastTextLen = when (lastRow) {
+        is TimelineRow.AssistantMessage -> lastRow.text.length + lastRow.reasoning.length
+        is TimelineRow.UserMessage -> lastRow.text.length
+        else -> 0
+    }
+    LaunchedEffect(timeline.size, lastRow?.id, lastTextLen) {
+        if (timeline.isNotEmpty()) {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearBottom = info.totalItemsCount <= 2 || lastVisible >= info.totalItemsCount - 3
+            if (nearBottom) {
+                if ((lastRow as? TimelineRow.AssistantMessage)?.streaming == true) {
+                    listState.scrollToItem(timeline.size)
+                } else {
+                    listState.animateScrollToItem(timeline.size)
+                }
+            }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize().background(scheme.background)) {
+        ChatTopBar(state)
+
+        if (state.chatError.isNotBlank()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = scheme.errorContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.wm_warning),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = scheme.onErrorContainer,
+                    )
+                    Text(
+                        text = state.chatError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.isLoadingChat && state.timeline.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                            Text("正在加载对话…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                state.timeline.isEmpty() -> {
+                    ChatWelcomeState(state)
+                }
+
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (state.hasOlderMessages) {
+                            item(key = "__load_older__") {
+                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    OutlinedButton(
+                                        onClick = { state.loadOlderMessages() },
+                                        enabled = !state.loadingOlder,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text(if (state.loadingOlder) "正在加载更早消息…" else "加载更早消息")
+                                    }
+                                }
+                            }
+                        }
+                        items(state.timeline, key = { it.id }) { row ->
+                            when (row) {
+                                is TimelineRow.UserMessage -> UserBubbleRow(row)
+                                is TimelineRow.AssistantMessage -> AssistantMessageRow(
+                                    row = row,
+                                    isLast = row.id == state.timeline.lastOrNull()?.id,
+                                    canRegenerate = state.activeConversation?.isPhone == true && !state.isRunning,
+                                    onCopy = { state.copyToClipboard("WeftMate 回复", it) },
+                                    onRegenerate = { state.regenerateLastReply() },
+                                )
+                                is TimelineRow.ProgressGroup -> ProgressGroupCard(
+                                    row = row,
+                                    expanded = expandedProgress[row.id] == true || row.running,
+                                    onToggle = { expandedProgress[row.id] = !(expandedProgress[row.id] == true) },
+                                    onStop = if (row.running) { { state.stopReply() } } else null,
+                                )
+                                is TimelineRow.ApprovalCard -> ApprovalActionCard(
+                                    item = row.approval,
+                                    onDecide = { allow, scope -> state.decideApproval(row.approval, allow, scope) },
+                                )
+                                is TimelineRow.QuestionCard -> QuestionActionCard(
+                                    item = row.question,
+                                    onSubmit = { answer -> state.answerQuestion(row.question, answer) },
+                                )
+                                is TimelineRow.StatusNote -> StatusNoteRow(row)
+                            }
+                        }
+                        item(key = "__bottom_anchor__") {
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        ChatComposerBar(
+            state = state,
+            onPickAttachment = onPickAttachment,
+            onVoiceInput = onVoiceInput,
+        )
+    }
+}
+
+@Composable
+private fun ChatTopBar(state: WeftAppState) {
+    val scheme = MaterialTheme.colorScheme
+    val usingComputer = state.isUsingComputer
+    val modelLabel = state.selectedModel?.displayName?.ifBlank { null }
+        ?: if (usingComputer) "选择电脑模型" else "添加手机模型"
+    val convTitle = state.activeConversation?.title?.takeIf { it.isNotBlank() && it != "新对话" }
+    val subtitleLabel = when {
+        usingComputer && state.connection.isOnline -> {
+            if (convTitle != null) "${state.connection.hostName} · $convTitle" else "${state.connection.hostName} · 在线"
+        }
+        usingComputer -> "${state.connection.hostName} · 离线"
+        convTitle != null -> "手机直连 · $convTitle"
+        state.connection.isComputerConnected -> "手机直连 · ${state.connection.hostName} 后台在线"
+        else -> "手机直连"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            IconButton(onClick = { state.drawerOpen = true }) {
+                Icon(
+                    painter = painterResource(R.drawable.wm_menu),
+                    contentDescription = "打开侧栏导航",
+                    modifier = Modifier.size(22.dp),
+                    tint = scheme.onSurface,
+                )
+            }
+            if (state.unreadFeedCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 10.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(scheme.secondary),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { state.showModelSheet = true }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = modelLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    painter = painterResource(R.drawable.wm_down),
+                    contentDescription = "切换模型或运行端",
+                    modifier = Modifier.size(14.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (usingComputer) {
+                    WeftStatusDot(online = state.connection.isOnline)
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.wm_phone),
+                        contentDescription = null,
+                        modifier = Modifier.size(11.dp),
+                        tint = scheme.secondary,
+                    )
+                }
+                Text(
+                    text = subtitleLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        IconButton(onClick = { state.createNewChat() }) {
+            Icon(
+                painter = painterResource(R.drawable.wm_plus),
+                contentDescription = "新建对话",
+                modifier = Modifier.size(22.dp),
+                tint = scheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatWelcomeState(state: WeftAppState) {
+    val scheme = MaterialTheme.colorScheme
+    val usingComputer = state.isUsingComputer
+    val preferredName = state.personalizationSettings.optString("preferredName").trim()
+    val greeting = if (preferredName.isNotBlank()) "你好，$preferredName" else "你好，有什么可以帮你？"
+    val computerPrompts = listOf(
+        Triple(R.drawable.wm_goal, "梳理今日待办", "帮我梳理今天的待办优先级"),
+        Triple(R.drawable.wm_edit, "整理笔记要点", "把下面这段笔记整理成要点清单"),
+        Triple(R.drawable.wm_folder, "检查电脑项目", "帮我看看当前工作区有哪些最新进展"),
+        Triple(R.drawable.wm_clock, "30 分钟专注计划", "给我一个 30 分钟专注工作计划"),
+    )
+    val phonePrompts = listOf(
+        Triple(R.drawable.wm_goal, "梳理今日待办", "帮我梳理今天的待办优先级"),
+        Triple(R.drawable.wm_edit, "整理与润色文字", "把下面这段内容整理成清晰要点并润色"),
+        Triple(R.drawable.wm_model, "快速灵感头脑风暴", "围绕我接下来的想法，给我 5 个可执行的切入点"),
+        Triple(R.drawable.wm_clock, "30 分钟专注计划", "给我一个 30 分钟专注工作计划"),
+    )
+    val onlineCloudComputer = state.cloudComputers.firstOrNull { it.online }
+    val computerTabLabel = when {
+        state.connection.isComputerConnected -> state.connection.hostName
+        onlineCloudComputer != null -> "连回 ${onlineCloudComputer.name}"
+        else -> "连接电脑"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            modifier = Modifier.size(54.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = scheme.secondary,
+            shadowElevation = 4.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(R.drawable.wm_chat),
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                    tint = scheme.onSecondary,
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = greeting,
+            style = MaterialTheme.typography.headlineSmall,
+            color = scheme.onSurface,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        // Unified, non-destructive Computer <-> Phone Segmented Switcher
+        TargetModeSegmentedSwitch(
+            usingComputer = usingComputer,
+            computerLabel = computerTabLabel,
+            computerOnline = state.connection.isComputerConnected && state.connection.isOnline,
+            computerConnecting = state.authBusy,
+            onSelectComputer = { state.switchChatTarget(ChatTarget.Computer) },
+            onSelectPhone = { state.switchChatTarget(ChatTarget.Phone) },
+        )
+
+        Spacer(Modifier.height(8.dp))
+        AnimatedContent(
+            targetState = usingComputer,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "welcome-hint",
+        ) { isComp ->
+            Text(
+                text = if (isComp) {
+                    "可直接操作电脑工作区、文件与审批"
+                } else if (state.phoneModels.isNotEmpty()) {
+                    val activePhoneName = state.phoneModels.firstOrNull { it.selected }?.displayName
+                        ?: state.phoneModels.first().displayName
+                    "手机直连 $activePhoneName · 随时可切回电脑"
+                } else {
+                    "无需电脑在线，用自己的 API 密钥直接在手机上对话"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        AnimatedContent(
+            targetState = Pair(usingComputer, state.phoneModels.isEmpty()),
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "welcome-body",
+        ) { (isComp, noPhoneModels) ->
+            if (!isComp && noPhoneModels) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = scheme.surface,
+                        border = BorderStroke(1.dp, scheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("添加手机直连模型", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "支持 DeepSeek、小米 MiMo、OpenAI、Claude、通义千问等标准 API。电脑连接会保留在后台，随时一键切回。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = { state.showAddServiceSheet = true },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = scheme.secondary,
+                                    contentColor = scheme.onSecondary,
+                                ),
+                            ) {
+                                Text("添加手机模型服务")
+                            }
+                        }
+                    }
+                }
+            } else {
+                val cards = if (isComp) computerPrompts else phonePrompts
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    cards.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { (iconRes, title, prompt) ->
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clickable { state.draft = prompt },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = scheme.surface,
+                                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(iconRes),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = scheme.secondary,
+                                        )
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = prompt,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TargetModeSegmentedSwitch(
+    usingComputer: Boolean,
+    computerLabel: String,
+    computerOnline: Boolean,
+    computerConnecting: Boolean,
+    onSelectComputer: () -> Unit,
+    onSelectPhone: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val compBg by animateColorAsState(
+        targetValue = if (usingComputer) scheme.surface else scheme.surfaceVariant.copy(alpha = 0f),
+        animationSpec = tween(180),
+        label = "comp-bg",
+    )
+    val phoneBg by animateColorAsState(
+        targetValue = if (!usingComputer) scheme.surface else scheme.surfaceVariant.copy(alpha = 0f),
+        animationSpec = tween(180),
+        label = "phone-bg",
+    )
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = scheme.surfaceVariant.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(enabled = !computerConnecting, onClick = onSelectComputer),
+                shape = RoundedCornerShape(999.dp),
+                color = compBg,
+                shadowElevation = if (usingComputer) 1.dp else 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (computerConnecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp)
+                    } else if (computerOnline) {
+                        WeftStatusDot(online = true)
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.wm_pc),
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = if (usingComputer) scheme.secondary else scheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = computerLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (usingComputer) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (usingComputer) scheme.onSurface else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 155.dp),
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onSelectPhone),
+                shape = RoundedCornerShape(999.dp),
+                color = phoneBg,
+                shadowElevation = if (!usingComputer) 1.dp else 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.wm_phone),
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (!usingComputer) scheme.secondary else scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "手机直连",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (!usingComputer) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (!usingComputer) scheme.onSurface else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserBubbleRow(row: TimelineRow.UserMessage) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Surface(
+            modifier = Modifier.widthIn(max = 310.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
+            color = scheme.primaryContainer,
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (row.attachments.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    ) {
+                        row.attachments.forEach { name ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = scheme.surface.copy(alpha = 0.7f),
+                            ) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (row.text.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = row.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+        if (row.pending) {
+            Text(
+                text = "正在发送…",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantMessageRow(
+    row: TimelineRow.AssistantMessage,
+    isLast: Boolean,
+    canRegenerate: Boolean,
+    onCopy: (String) -> Unit,
+    onRegenerate: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var showReasoning by remember(row.id) { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (row.reasoning.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = scheme.surfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth().clickable { showReasoning = !showReasoning },
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (row.streaming && row.text.isBlank()) "正在思考…" else "思考过程",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            painter = painterResource(if (showReasoning) R.drawable.wm_down else R.drawable.wm_right),
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = scheme.onSurfaceVariant,
+                        )
+                    }
+                    AnimatedVisibility(visible = showReasoning) {
+                        Text(
+                            text = row.reasoning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (row.text.isNotBlank()) {
+            if (row.streaming) {
+                WeftMarkdown(text = row.text, onCopyCode = onCopy)
+            } else {
+                SelectionContainer {
+                    WeftMarkdown(text = row.text, onCopyCode = onCopy)
+                }
+            }
+        } else if (row.streaming) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp)
+                Text(
+                    text = when (row.phase) {
+                        "reasoning" -> "正在思考…"
+                        "tool" -> "正在调用手机动作…"
+                        else -> "正在生成回复…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (!row.streaming && row.text.isNotBlank()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { onCopy(row.text) }, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        painter = painterResource(R.drawable.wm_copy),
+                        contentDescription = "复制回复",
+                        modifier = Modifier.size(15.dp),
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+                if (isLast && canRegenerate) {
+                    IconButton(onClick = onRegenerate, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.wm_refresh),
+                            contentDescription = "重新生成",
+                            modifier = Modifier.size(15.dp),
+                            tint = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgressGroupCard(
+    row: TimelineRow.ProgressGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onStop: (() -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isFailed = row.state == "failed"
+    val isInterrupted = row.state == "interrupted"
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.surface,
+        border = BorderStroke(
+            1.dp,
+            when {
+                isFailed -> scheme.error.copy(alpha = 0.45f)
+                row.running -> scheme.secondary.copy(alpha = 0.4f)
+                else -> scheme.outlineVariant
+            },
+        ),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    row.running -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = scheme.secondary,
+                        )
+                    }
+                    isFailed || isInterrupted -> {
+                        Icon(
+                            painter = painterResource(R.drawable.wm_warning),
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (isFailed) scheme.error else scheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            painter = painterResource(R.drawable.wm_check),
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = scheme.secondary,
+                        )
+                    }
+                }
+                Text(
+                    text = row.summary,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = when {
+                        isFailed -> scheme.error
+                        row.running -> scheme.onSurface
+                        else -> scheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (row.running && onStop != null) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onStop),
+                        shape = RoundedCornerShape(999.dp),
+                        color = scheme.errorContainer,
+                    ) {
+                        Text(
+                            text = "停止",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onErrorContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Icon(
+                    painter = painterResource(if (expanded) R.drawable.wm_down else R.drawable.wm_right),
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    row.steps.forEach { step ->
+                        val (badgeText, badgeColor) = when (step.state) {
+                            "running" -> "运行中" to scheme.secondary
+                            "failed" -> "失败" to scheme.error
+                            "cancelled" -> "已中断" to scheme.onSurfaceVariant
+                            else -> "已完成" to scheme.onSurfaceVariant
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(scheme.surfaceVariant.copy(alpha = 0.55f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = step.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (step.state == "failed") scheme.error else scheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeColor,
+                                )
+                            }
+                            if (step.detail.isNotBlank()) {
+                                Text(
+                                    text = step.detail,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalActionCard(
+    item: ApprovalItem,
+    onDecide: (Boolean, String?) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = scheme.surface,
+        border = BorderStroke(1.dp, scheme.secondary.copy(alpha = 0.4f)),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.wm_shield),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = scheme.secondary,
+                )
+                Text(item.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            }
+            if (item.detail.isNotBlank()) {
+                Text(item.detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+            if (item.command.isNotBlank()) {
+                Text(
+                    text = item.command,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(scheme.surfaceVariant)
+                        .padding(10.dp),
+                )
+            }
+            if (item.status == "pending") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onDecide(true, "once") }, shape = RoundedCornerShape(10.dp)) {
+                        Text("允许一次")
+                    }
+                    OutlinedButton(onClick = { onDecide(true, "conversation-category") }, shape = RoundedCornerShape(10.dp)) {
+                        Text("本对话同类放行")
+                    }
+                    OutlinedButton(
+                        onClick = { onDecide(false, null) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                    ) {
+                        Text("拒绝")
+                    }
+                }
+            } else {
+                Text(
+                    text = if (item.outcome == "rejected") "已拒绝" else "已处理，等待电脑确认",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionActionCard(
+    item: QuestionItem,
+    onSubmit: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var customAnswer by remember(item.rpcId) { mutableStateOf("") }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = scheme.surface,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(item.prompt, style = MaterialTheme.typography.titleSmall)
+            if (item.status == "pending") {
+                item.options.forEach { opt ->
+                    OutlinedButton(
+                        onClick = { onSubmit(opt.label) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(opt.label)
+                    }
+                }
+                if (item.allowFreeText) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customAnswer,
+                            onValueChange = { customAnswer = it },
+                            placeholder = { Text("输入回复…") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        Button(
+                            onClick = { onSubmit(customAnswer) },
+                            enabled = customAnswer.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("提交")
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = item.answerSummary.ifBlank { "已提交回答" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusNoteRow(row: TimelineRow.StatusNote) {
+    val scheme = MaterialTheme.colorScheme
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Text(
+            text = row.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (row.isError) scheme.error else scheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (row.isError) scheme.errorContainer else scheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChatComposerBar(
+    state: WeftAppState,
+    onPickAttachment: () -> Unit,
+    onVoiceInput: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var approvalMenuOpen by remember { mutableStateOf(false) }
+    val isComputerChat = state.isUsingComputer && state.activeConversation?.isPhone != true
+    val canSend = state.draft.isNotBlank() || state.draftAttachments.isNotEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = scheme.surface,
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+            shadowElevation = 2.dp,
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (state.draftAttachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.draftAttachments.forEach { att ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = scheme.surfaceVariant,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(if (att.kind == "image") R.drawable.wm_image else R.drawable.wm_file),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = scheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = att.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp),
+                                    )
+                                    IconButton(
+                                        onClick = { state.removeAttachment(att.id) },
+                                        modifier = Modifier.size(22.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.wm_close),
+                                            contentDescription = "移除附件",
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp, max = 120.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (state.draft.isEmpty()) {
+                        Text(
+                            text = if (state.approvalMode == ApprovalMode.Plan && isComputerChat) {
+                                "计划模式：描述目标，只分析规划不改文件…"
+                            } else {
+                                "向 WeftMate 说说你的目标…"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                    }
+                    BasicTextField(
+                        value = state.draft,
+                        onValueChange = { state.draft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = TextStyle(
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                        ),
+                        cursorBrush = SolidColor(scheme.primary),
+                        maxLines = 5,
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onPickAttachment),
+                        shape = CircleShape,
+                        color = scheme.surfaceVariant,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.wm_plus),
+                                contentDescription = "添加附件",
+                                modifier = Modifier.size(18.dp),
+                                tint = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isComputerChat) {
+                            Box {
+                                val isPlan = state.approvalMode == ApprovalMode.Plan
+                                WeftActionPill(
+                                    label = state.approvalMode.shortLabel,
+                                    iconRes = if (isPlan) R.drawable.wm_goal else R.drawable.wm_shield,
+                                    selected = !isPlan && state.approvalMode != ApprovalMode.Auto,
+                                    accent = isPlan,
+                                    onClick = { approvalMenuOpen = true },
+                                )
+                                DropdownMenu(
+                                    expanded = approvalMenuOpen,
+                                    onDismissRequest = { approvalMenuOpen = false },
+                                    containerColor = scheme.surface,
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 6.dp,
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    ApprovalMode.entries.forEach { mode ->
+                                        val isChosen = state.approvalMode == mode
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                                                    Text(
+                                                        text = mode.label,
+                                                        fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (isChosen) scheme.secondary else scheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        mode.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = scheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            },
+                                            trailingIcon = if (isChosen) {
+                                                {
+                                                    Icon(
+                                                        painterResource(R.drawable.wm_check),
+                                                        null,
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = scheme.secondary,
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                approvalMenuOpen = false
+                                                state.setHostApprovalMode(mode)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (state.projects.isNotEmpty()) {
+                                var projectMenuOpen by remember { mutableStateOf(false) }
+                                val activeProjName = state.activeConversation?.projectName?.takeIf { it.isNotBlank() }
+                                Box {
+                                    WeftActionPill(
+                                        label = activeProjName ?: "项目",
+                                        iconRes = R.drawable.wm_folder,
+                                        selected = activeProjName != null,
+                                        onClick = { projectMenuOpen = true },
+                                    )
+                                    DropdownMenu(
+                                        expanded = projectMenuOpen,
+                                        onDismissRequest = { projectMenuOpen = false },
+                                        containerColor = scheme.surface,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 6.dp,
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        state.projects.forEach { proj ->
+                                            DropdownMenuItem(
+                                                text = { Text(proj.name, fontWeight = FontWeight.Medium) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painterResource(R.drawable.wm_folder),
+                                                        null,
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = scheme.secondary,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    projectMenuOpen = false
+                                                    state.startProjectWorkChat(proj)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            WeftActionPill(
+                                label = "手机直连",
+                                iconRes = R.drawable.wm_phone,
+                                selected = true,
+                                onClick = { state.showModelSheet = true },
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onVoiceInput, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.wm_mic),
+                            contentDescription = "语音输入",
+                            modifier = Modifier.size(19.dp),
+                            tint = scheme.onSurfaceVariant,
+                        )
+                    }
+
+                    val activeAction = state.isRunning || canSend
+                    Surface(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = activeAction) {
+                                if (state.isRunning) state.stopReply() else state.sendDraft()
+                            },
+                        shape = CircleShape,
+                        color = when {
+                            state.isRunning -> scheme.primary
+                            canSend -> scheme.secondary
+                            else -> scheme.surfaceVariant
+                        },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AnimatedContent(targetState = state.isRunning, label = "send-stop") { running ->
+                                if (running) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.wm_stop),
+                                        contentDescription = "停止回复",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = scheme.onPrimary,
+                                    )
+                                } else {
+                                    Icon(
+                                        painter = painterResource(R.drawable.wm_arrow),
+                                        contentDescription = "发送",
+                                        modifier = Modifier.size(17.dp),
+                                        tint = if (canSend) scheme.onSecondary else scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

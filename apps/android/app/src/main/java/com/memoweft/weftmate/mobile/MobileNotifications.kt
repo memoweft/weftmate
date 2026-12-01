@@ -66,7 +66,7 @@ class MobileNotifications(private val context: Context, private val scope: Strin
         for (index in 0 until minOf(old.length(), 99)) fresh.put(old.get(index))
         check(prefs.edit().putString(key("inbox"), fresh.toString()).commit())
         if (showSystem && prefs.getBoolean(key("enabled:$category"), true) && state().optBoolean("systemAllowed")) {
-            val intent = Intent(context, HybridActivity::class.java).apply {
+            val intent = Intent(context, NativeActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("conversationId", conversationId ?: "")
                 putExtra("ownerScope", scope)
