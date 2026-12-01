@@ -258,7 +258,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/apple-ipa-build" \
             -jobs 4 \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=Config/WeftMateHealth.entitlements \
             build 2>&1 | tee "$RUNNER_TEMP/apple-ipa/build.log"
       - name: Package sideload-ready unsigned IPA
         run: |
@@ -269,11 +269,13 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE/Payload"
           cp -R "$APP_PATH" "$STAGE/Payload/WeftMatePhone.app"
-          # Strip Watch companion and signature metadata so free personal Apple IDs
-          # (Sideloadly / SideStore / AltStore) only need 1 App ID and no WatchKit profile.
+          # Strip Watch companion and old provisioning profile so free personal Apple IDs
+          # (Sideloadly / SideStore / AltStore) only need 1 App ID, then embed basic HealthKit
+          # entitlement (without background-delivery) via ad-hoc codesign so Sideloadly requests it.
           rm -rf "$STAGE/Payload/WeftMatePhone.app/Watch"
-          rm -rf "$STAGE/Payload/WeftMatePhone.app/_CodeSignature"
           rm -f "$STAGE/Payload/WeftMatePhone.app/embedded.mobileprovision"
+          codesign --force --sign - --entitlements Config/WeftMateHealth.entitlements "$STAGE/Payload/WeftMatePhone.app"
+          codesign -d --entitlements - "$STAGE/Payload/WeftMatePhone.app" || true
           (cd "$STAGE" && zip -qr "$RUNNER_TEMP/apple-ipa/WeftMate-iOS-unsigned.ipa" Payload)
           (cd "$RUNNER_TEMP/apple-ipa" && shasum -a 256 WeftMate-iOS-unsigned.ipa | tee SHA256SUMS.txt)
           ls -lh "$RUNNER_TEMP/apple-ipa/WeftMate-iOS-unsigned.ipa"

@@ -227,7 +227,9 @@ import WeftMateCore
         RunLogRuntime.shared.record(.state, ["phase": "health_delivery", "dayCount": String(days), "result": success ? "success" : "failure", "errorType": category])
     }
     var status: String {
-        if !reader.available { return "这台设备不支持" }
+        if !reader.available {
+            return HealthKitReader.hasHealthKitEntitlement ? "这台设备不支持" : "当前签名未包含 Apple 健康权限"
+        }
         guard state.connected && state.enabled else { return "还没接上" }
         if let last = state.lastSent {
             let calendar = Calendar.current
