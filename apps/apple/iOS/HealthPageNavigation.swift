@@ -63,8 +63,9 @@ struct PhoneWorkspace: View {
         NavigationStack(path: path) {
             page(item).onAppear { visibleRoots.insert(item) }.onDisappear { visibleRoots.remove(item) }
                 .navigationDestination(for: String.self) { id in
+                    let isSystemBarPage = PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" || id == "shell.activity" || id == "shell.health" || id == "shell.work" || id == "daily-review" || id == "health"
                     destination(id)
-                        .toolbar(PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" || id == "shell.activity" || id == "shell.health" ? .visible : .automatic, for: .navigationBar)
+                        .toolbar(isSystemBarPage ? .visible : .hidden, for: .navigationBar)
                         .toolbar {
                             if PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" || id == "shell.activity" || id == "shell.health" {
                                 ToolbarItem(placement: .topBarTrailing) { PhoneSidebarButton() }

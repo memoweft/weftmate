@@ -100,6 +100,9 @@ struct ConversationView: View {
     @State private var resourcePopover = false
     @State private var showingUsage = false
     @State private var showingModels = false
+    #if os(iOS)
+    @State private var showingTargetSheet = false
+    #endif
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -137,6 +140,9 @@ struct ConversationView: View {
             #endif
         }
         .sheet(isPresented: $showingModels) { SettingsView(model: model, route: .init(categoryID: "models"), onClose: { showingModels = false }) }
+        #if os(iOS)
+        .sheet(isPresented: $showingTargetSheet) { PhoneUnifiedModelSheet(app: model, phone: model.phoneChat, onClose: { showingTargetSheet = false }) }
+        #endif
         .sheet(isPresented: $showingUsage) {
             SettingsView(model: model, route: .usage(sessionID: conversation.sessionId), onClose: { showingUsage = false })
         }
@@ -242,13 +248,18 @@ struct ConversationView: View {
     private var conversationContent: some View {
         VStack(spacing: AppleTokens.Space.p0) {
         #if os(iOS)
-        PhoneChatHeader(title: PhonePresentation.title(main: false, conversation: conversation.title), status: model.phoneConnectionStatus) {
+        PhoneChatHeader(
+            title: PhonePresentation.title(main: false, conversation: conversation.title),
+            status: model.cloudLogin.selectedComputerName + (model.offline.hostOffline ? " · 离线" : " · 在线"),
+            online: !model.offline.hostOffline,
+            onTitleTap: { endDraftFocus(); showingTargetSheet = true }
+        ) {
             Menu {
                 Button { showingUsage = true } label: { Label("本对话用量", image: "wm-chart") }.accessibilityIdentifier("conversationUsage")
                 Button { endDraftFocus(); resources.showingList = true; resources.visible = true } label: { Label("输出与来源", image: "wm-outputs") }.accessibilityIdentifier("openConversationResources")
                 Button { Task { await model.open(conversation) } } label: { Label("刷新记录", image: "wm-sync") }.disabled(model.historyBusy)
                 SessionActions(app: model, conversation: conversation)
-            } label: { WeftIcon("more").phoneMenuLabel(circle: true) }.accessibilityLabel("对话菜单").accessibilityIdentifier("conversationMenu")
+            } label: { WeftIcon("more").phoneMenuLabel(circle: true, quiet: true) }.accessibilityLabel("对话菜单").accessibilityIdentifier("conversationMenu")
         }
         #endif
         ScrollViewReader { proxy in
