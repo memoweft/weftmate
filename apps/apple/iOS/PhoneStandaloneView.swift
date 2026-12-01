@@ -187,13 +187,21 @@ struct PhoneStandaloneChat: View {
                                     }.accessibilityIdentifier("phoneChat.message.user."+message.id)
                                 }
                             } else {
-                                Text(message.replyStatus == .replying ? "正在回复…" : message.replyStatus == .queued ? "排队中" : message.replyStatus == .failed ? "回复未完成" : "已回复")
-                                    .font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
-                                if !message.text.isEmpty {
-                                    MessageBodyView(text:message.text,messageID:message.id,streaming:message.replyStatus == .replying)
-                                        .accessibilityIdentifier("phoneChat.message.assistant."+message.id)
-                                } else if message.replyStatus == .failed {
-                                    Text("这次没回复，可以重试。").foregroundStyle(Weave.muted)
+                                if message.replyStatus == .replying && message.text.isEmpty {
+                                    HStack(spacing: AppleTokens.Space.p8) {
+                                        ProgressView().controlSize(.small)
+                                        Text("正在思考…").font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+                                    }
+                                    .padding(.vertical, AppleTokens.Space.p4)
+                                } else {
+                                    Text(message.replyStatus == .replying ? "正在回复…" : message.replyStatus == .queued ? "排队中" : message.replyStatus == .failed ? "回复未完成" : "已回复")
+                                        .font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
+                                    if !message.text.isEmpty {
+                                        MessageBodyView(text:message.text,messageID:message.id,streaming:message.replyStatus == .replying)
+                                            .accessibilityIdentifier("phoneChat.message.assistant."+message.id)
+                                    } else if message.replyStatus == .failed {
+                                        Text("这次没回复，可以重试。").foregroundStyle(Weave.muted)
+                                    }
                                 }
                             }
                             if let attachments=message.attachments,!attachments.isEmpty { attachmentRow(attachments,removable:false) }
@@ -224,8 +232,22 @@ struct PhoneStandaloneChat: View {
                 }.padding(AppleTokens.Phone.pageInset)
             }.scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(DragGesture().onChanged { if $0.translation.height > 0 { following=false } })
+                .onChange(of:model.messages.count) { _,_ in following=true; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest",anchor:.bottom) } }
                 .onChange(of:model.messages.last?.id) { _,_ in if following { proxy.scrollTo("latest",anchor:.bottom) } }
                 .onChange(of:model.messages.last?.text) { _,_ in if following { proxy.scrollTo("latest",anchor:.bottom) } }
+                .onChange(of:focused) { _,isFocused in
+                    if isFocused {
+                        following = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+                        }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    following = true
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of:latestJump) { _,_ in following=true; withAnimation { proxy.scrollTo("latest",anchor:.bottom) } }
                 .onChange(of:model.state.selected) { _,_ in following=true; proxy.scrollTo("latest",anchor:.bottom) }
                 .overlay(alignment:.bottom) { if !following && !atLatest { PhoneLatestReplyButton { latestJump += 1 }.accessibilityIdentifier("phoneChat.latest") } }

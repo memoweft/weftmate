@@ -350,6 +350,19 @@ struct MainChatView: View {
             .onChange(of:scrollHeight) { _,_ in
                 if positions.following { proxy.scrollTo("latest",anchor:.bottom) }
             }
+            .onChange(of: draftFocused) { _, isFocused in
+                if isFocused {
+                    positions.following = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                positions.following = true
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+            }
             .simultaneousGesture(DragGesture().onChanged { value in
                 if value.translation.height > 0 { positions.following = false }
             })

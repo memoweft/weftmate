@@ -212,13 +212,14 @@ import WeftMateCore
                 let ids=Set(migration.handoverTurnIDs ?? pending.map(\.id))
                 try app.offline.enqueuePhoneTurns(migration.turns.filter { ids.contains($0.id) },generation:generation,handover:migration.handover)
             }
-        } catch { if ticket == epoch { notice="本机对话仍在这里，电脑准备好后会自动同步。" } }
+        } catch { if ticket == epoch && handoffApproved { notice="本机对话仍在这里，电脑准备好后会自动同步。" } }
     }
     private func authorizeTransferredHistory(ticket: UUID) async throws {
         guard let app else { return }
         try refreshComputerMemory()
-        if hasComputerReplica {
-            // A cloud outage locks the replica, while the configured phone model remains usable.
+        if hasComputerReplica && !app.offline.hostOffline && !app.cloudLogin.waiting && app.session?.verification == .verified {
+            // Only contact the cloud relay when the computer session is online;
+            // never stall direct phone-model chats waiting on an unreachable relay.
             do { try await app.offline.authorizeMemory(control:app.offlineAuthorization) }
             catch { try refreshComputerMemory() }
         }
@@ -507,7 +508,7 @@ import WeftMateCore
             for try await line in PhoneReplyStream.lines(request:request,model:model,timeout:replyTimeout) {
                 try refreshComputerMemory()
                 try Task.checkCancellation();guard ticket == epoch else { return }
-                guard account == app?.phoneAccountIdentity, memoryRevision == app?.offline.memoryRevision, !usesReplica || hasComputerReplica else { throw OfflineFailure.authorization }
+                guard account == app?.phoneAccountIdentity, !usesReplica || (hasComputerReplica && memoryRevision == app?.offline.memoryRevision) else { throw OfflineFailure.authorization }
                 if history.contains(where: { ($0.attachments ?? []).contains(where: \.isImage) }),line.contains("\"error\""),PhoneAttachmentFailure.isVisionRejection(status:400,body:line) { throw PhoneAttachmentFailure.vision }
                 if let delta=try model.streamText(line) {
                     received += delta
@@ -519,9 +520,13 @@ import WeftMateCore
                 }
                 if model.streamFinished(line) { break }
             }
-            try await authorizeTransferredHistory(ticket:ticket)
-            try Task.checkCancellation();guard ticket == epoch else { return }
-            guard memoryRevision == app?.offline.memoryRevision,!usesReplica || hasComputerReplica else { throw OfflineFailure.authorization }
+            if usesReplica {
+                try await authorizeTransferredHistory(ticket:ticket)
+                try Task.checkCancellation();guard ticket == epoch else { return }
+                guard hasComputerReplica, memoryRevision == app?.offline.memoryRevision else { throw OfflineFailure.authorization }
+            } else {
+                try Task.checkCancellation();guard ticket == epoch else { return }
+            }
             guard !received.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw OfflineFailure.model }
             state.updateReply(reply,text:received,status:.complete);try persist()
         } catch {

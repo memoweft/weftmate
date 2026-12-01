@@ -357,6 +357,19 @@ struct ConversationView: View {
             #if os(iOS)
             .onChange(of:latestJump) { _,_ in follow.returnToBottom(); proxy.scrollTo("latest",anchor:.bottom) }
             .onChange(of:viewportHeight) { _,_ in if follow.following { proxy.scrollTo("latest",anchor:.bottom) } }
+            .onChange(of: draftFocused) { _, isFocused in
+                if isFocused {
+                    follow.returnToBottom()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                follow.returnToBottom()
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
+            }
             .simultaneousGesture(DragGesture().onChanged { value in
                 if value.translation.height > 0 { follow.userScrolled(distanceFromBottom: 49) }
             })
