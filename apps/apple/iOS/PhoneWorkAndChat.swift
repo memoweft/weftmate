@@ -579,6 +579,24 @@ struct PhoneUnifiedModelSheet: View {
     }
     @ViewBuilder private var computerSection: some View {
         if app.session != nil {
+            if app.offline.hostOffline {
+                VStack(alignment: .leading, spacing: AppleTokens.Space.p10) {
+                    Text("电脑 " + cloud.selectedComputerName + " 暂时离线").font(AppleTokens.Fonts.headline)
+                    Text("可以点击下面重试连接，或切换到「手机直连」继续聊天。")
+                        .font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+                    Button(cloud.busy ? "正在重连…" : "重新连接 " + cloud.selectedComputerName) {
+                        Task {
+                            await cloud.retryConnection()
+                            await app.pollOffline()
+                        }
+                        onClose()
+                    }
+                    .buttonStyle(PrimaryActionStyle())
+                    .disabled(cloud.busy)
+                }
+                .padding(AppleTokens.Space.p14)
+                .background(Weave.soft, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous))
+            }
             if !app.modelServices.isEmpty {
                 ForEach(app.modelServices) { service in
                     let enabledModels = service.models.filter(\.enabled)

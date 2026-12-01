@@ -1610,6 +1610,33 @@ final class AppleAppModel: ObservableObject {
             return
         }
         #endif
+        #if os(iOS)
+        let isUITesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        if !isUITesting, cloudLogin.prepareInstantRestore() {
+            // Never block iPhone app launch on slow/unreachable relay networks.
+            // Open the workspace immediately and reconnect to the computer in the background.
+            restoring = false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.restoreNetworkSession()
+            }
+            return
+        }
+        #endif
+        await restoreNetworkSession()
+    }
+
+    private func restoreNetworkSession() async {
+        #if os(iOS)
+        if cloudLogin.subject != nil {
+            await cloudLogin.restore()
+            if let session {
+                await loadScopedDrafts(session)
+                await refresh()
+                return
+            }
+        }
+        #endif
         do {
             let server = try ServerConfiguration(input: serverInput, allowLoopbackHTTP: permitsSyntheticLoopback)
             session = try await client.restoreSession(server: server)
@@ -1629,7 +1656,13 @@ final class AppleAppModel: ObservableObject {
                 devicesError = friendly(error)
                 if let session { await loadScopedDrafts(session) }
             } else {
-                authError = friendly(error)
+                await cloudLogin.restore()
+                if let session {
+                    await loadScopedDrafts(session)
+                    await refresh()
+                } else {
+                    authError = friendly(error)
+                }
             }
         }
     }

@@ -102,6 +102,17 @@ final class CloudLoginModel: ObservableObject {
             subject=saved;identityRestored=true
         } catch { /* An unavailable local credential leaves the account unresolved. */ }
     }
+    /// Marks a locally stored cloud account as ready for immediate UI presentation while
+    /// directory and host reconnection run asynchronously in the background.
+    func prepareInstantRestore() -> Bool {
+        guard identityRestored, subject != nil else { return false }
+        authenticated = true
+        cloudSignedIn = true
+        #if os(iOS)
+        if let app { app.phoneChat.activate(app: app) }
+        #endif
+        return true
+    }
     func restore() async {
         do {
             let account = try accountClient()

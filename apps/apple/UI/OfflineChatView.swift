@@ -47,11 +47,13 @@ struct OfflineChatView: View {
     #if os(iOS)
     @ObservedObject private var cloud: CloudLoginModel
     @State private var offlineWorkOpen=false
+    @State private var targetSheetOpen=false
     @State private var sendTask: Task<Void,Never>?
     @State private var following=true
     @State private var atLatest=true
     @StateObject private var positions=MainChatPositionTracker()
     @FocusState private var focused: Bool
+    @Environment(\.phoneSwitchTarget) private var switchTarget
     init(app: AppleAppModel,model: OfflineChatModel) { self.app=app;self.model=model;cloud=app.cloudLogin }
     #endif
     private var defaultConversationTitle: String {
@@ -64,15 +66,21 @@ struct OfflineChatView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppleTokens.Space.p12) {
             #if os(iOS)
-            PhoneChatHeader(title:"手机对话",status:app.phoneConnectionStatus) {
+            PhoneChatHeader(
+                title: cloud.selectedComputerName,
+                status: "电脑暂时连不上 · 点此重连或切手机直连",
+                online: false,
+                onTitleTap: { focused = false; targetSheetOpen = true }
+            ) {
                 PhoneActionMenu {
+                    Button("切到手机直连") { focused = false; switchTarget?(false) }
+                    Button("重新连接") { Task { await app.cloudLogin.retryConnection(); await app.pollOffline() } }.accessibilityIdentifier("offlineReconnect")
                     Button("新对话") { model.newConversation() }.accessibilityIdentifier("offlineNew")
                     ForEach(model.conversationIDs,id:\.self) { id in
                         Button(model.turns.first { $0.conversationId == id }?.messages.first?.text ?? defaultConversationTitle) { model.conversationID=id }
                     }
                     ForEach(model.recent) { row in Button(row.title ?? "近期对话") { model.newConversation(recent:row.id) } }
                     if !model.hostOffline { Button("返回电脑对话") { model.showHistory=false }.accessibilityIdentifier("offlineBack") }
-                    Button("重新连接") { Task { await app.pollOffline() } }.accessibilityIdentifier("offlineReconnect")
                 } label: { WeftIcon("more").frame(width:44,height:44) }.accessibilityLabel("对话菜单")
             }
             #else
@@ -95,19 +103,87 @@ struct OfflineChatView: View {
             }
             #endif
             PreviousRunNotice()
+            #if os(iOS)
+            let currentTurns = model.turns.filter { $0.conversationId == model.conversationID }
+            if model.hostOffline && currentTurns.isEmpty && !model.ready {
+                ScrollView {
+                    VStack(spacing: AppleTokens.Space.p16) {
+                        Spacer(minLength: AppleTokens.Space.p32)
+                        ZStack {
+                            Circle().fill(Weave.soft).frame(width: 56, height: 56)
+                            WeftIcon("desktop", size: 24).foregroundStyle(Weave.muted)
+                        }
+                        Text("暂时连不上 " + cloud.selectedComputerName)
+                            .font(AppleTokens.Fonts.title3.weight(.semibold))
+                            .foregroundStyle(Weave.ink)
+                            .multilineTextAlignment(.center)
+                        Text("可能是电脑未开机，或当前移动网络直连中转节点不稳定。你可以点下面重试连接，或直接切到「手机直连」继续聊天。")
+                            .font(AppleTokens.Fonts.callout)
+                            .foregroundStyle(Weave.muted)
+                            .multilineTextAlignment(.center)
+                        VStack(spacing: AppleTokens.Space.p10) {
+                            Button {
+                                Task {
+                                    await app.cloudLogin.retryConnection()
+                                    await app.pollOffline()
+                                }
+                            } label: {
+                                HStack(spacing: AppleTokens.Space.p8) {
+                                    if cloud.busy || model.polling { ProgressView().controlSize(.small) }
+                                    Text(cloud.busy || model.polling ? "正在重新连接…" : "重新连接电脑")
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(PrimaryActionStyle())
+                            .disabled(cloud.busy || model.polling)
+                            .accessibilityIdentifier("offlineRetryCard")
+
+                            Button {
+                                focused = false
+                                switchTarget?(false)
+                            } label: {
+                                Text("切到手机直连（不依赖电脑）").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(OutlineActionStyle())
+                            .accessibilityIdentifier("offlineSwitchPhone")
+                        }
+                        .padding(.top, AppleTokens.Space.p8)
+                    }
+                    .padding(.horizontal, AppleTokens.Space.p24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if model.hostOffline {
+                    Text(OfflineChatModel.warning).font(AppleTokens.Fonts.callout).foregroundStyle(Weave.secondary)
+                        .padding(.horizontal, AppleTokens.Phone.pageInset)
+                        .accessibilityIdentifier("offlineTopWarning")
+                }
+                if WorkAndChat.offlineWorkAvailable(snapshot:model.workSnapshot,authorization:cloud.offlineWorkAuthorization,authenticated:cloud.authenticated) {
+                    Button("交给电脑，上线后做") { offlineWorkOpen=true }.buttonStyle(OutlineActionStyle())
+                        .padding(.horizontal, AppleTokens.Phone.pageInset)
+                        .accessibilityIdentifier("offlineWork.open")
+                }
+                if model.truncated {
+                    Text("这里暂时只有部分记忆，电脑上线后会继续更新。").font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
+                        .padding(.horizontal, AppleTokens.Phone.pageInset)
+                }
+                phoneMessages
+                if let notice = model.notice {
+                    Text(notice).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
+                        .padding(.horizontal, AppleTokens.Phone.pageInset)
+                        .accessibilityIdentifier("offlineNotice")
+                }
+                if model.busy {
+                    ProgressView("正在回复…").font(AppleTokens.Fonts.caption)
+                        .padding(.horizontal, AppleTokens.Phone.pageInset)
+                }
+            }
+            #else
             if model.hostOffline {
                 Text(OfflineChatModel.warning).font(AppleTokens.Fonts.callout).foregroundStyle(Weave.secondary)
                     .accessibilityIdentifier("offlineTopWarning")
             }
-            #if os(iOS)
-            if WorkAndChat.offlineWorkAvailable(snapshot:model.workSnapshot,authorization:cloud.offlineWorkAuthorization,authenticated:cloud.authenticated) {
-                Button("交给电脑，上线后做") { offlineWorkOpen=true }.buttonStyle(OutlineActionStyle()).accessibilityIdentifier("offlineWork.open")
-            }
-            #endif
             if model.truncated { Text("这里暂时只有部分记忆，电脑上线后会继续更新。") .font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted) }
-            #if os(iOS)
-            phoneMessages
-            #else
             ScrollView {
                 VStack(alignment: .leading, spacing: AppleTokens.Space.p16) {
                     ForEach(model.turns.filter { $0.conversationId == model.conversationID }) { turn in
@@ -122,32 +198,23 @@ struct OfflineChatView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.accessibilityIdentifier("offlineMessages")
-            #endif
             if let notice = model.notice { Text(notice).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted).accessibilityIdentifier("offlineNotice") }
             if model.busy { ProgressView("正在回复…").font(AppleTokens.Fonts.caption) }
             if model.hostOffline {
-                #if os(macOS)
                 Text(OfflineChatModel.warning).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
                     .accessibilityIdentifier("offlineInputWarning")
-                #endif
                 if !model.ready { Text("请联网核对账号，或先连上电脑读取记忆。") .font(AppleTokens.Fonts.callout) }
-                #if os(macOS)
                 HStack(alignment: .bottom) {
                     TextField("聊一聊…", text: $model.draft, axis: .vertical).lineLimit(1...5)
                         .textFieldStyle(.plain).autocorrectionDisabled().accessibilityIdentifier("offlineInput")
                     Button { Task {
-                        #if os(iOS)
-                        app.phoneChat.activate(app:app)
-                        await model.send(control:app.offlineAuthorization,fallbackModel:app.phoneChat.currentModel)
-                        #else
                         await model.send(control:app.offlineAuthorization)
-                        #endif
                     } } label: { WeftIcon("send", size: AppleTokens.Space.p20) }
                         .disabled(!model.ready || model.busy || model.polling || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityLabel("发送").accessibilityIdentifier("offlineSend")
                 }.padding(AppleTokens.Space.p12).background(Weave.surface, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r12))
-                #endif
             }
+            #endif
         }
             #if os(macOS)
             .padding(AppleTokens.Space.p20)
@@ -156,9 +223,10 @@ struct OfflineChatView: View {
             #endif
             .background(Weave.canvas)
             #if os(iOS)
-            .safeAreaInset(edge:.bottom,spacing:0) { if model.hostOffline { phoneComposer } }
+            .safeAreaInset(edge:.bottom,spacing:0) { if model.hostOffline && model.ready { phoneComposer } }
             .onDisappear { sendTask?.cancel() }
             .sheet(isPresented:$offlineWorkOpen) { PhoneOfflineWork(app:app).phoneSheet("离线交代",close:{offlineWorkOpen=false}) }
+            .sheet(isPresented:$targetSheetOpen) { PhoneUnifiedModelSheet(app: app, phone: app.phoneChat, onClose: { targetSheetOpen = false }) }
             #endif
             .accessibilityElement(children: .contain).accessibilityIdentifier("offlineChat")
     }
