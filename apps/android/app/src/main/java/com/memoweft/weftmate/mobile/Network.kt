@@ -154,6 +154,65 @@ internal fun businessReadTimeout(path: String, method: String): Int {
     return 20_000
 }
 
+internal fun nativeBusinessResponseLimit(path: String): Int = when {
+    path.substringBefore('?').matches(Regex("/personal/v1/library/[A-Za-z0-9_-]{1,128}/preview")) -> 28 * 1024 * 1024
+    path.startsWith("/personal/v1/offline/") -> 4 * 1024 * 1024
+    else -> 256 * 1024
+}
+
+internal fun nativeApprovalBody(requestId: String, outcome: String, scope: String? = null,
+    workProjectId: String? = null): JSONObject = JSONObject().put("requestId", requestId).put("outcome", outcome).apply {
+    if (scope != null) put("scope", scope)
+    if (workProjectId != null) {
+        require(outcome == "allowed-once" && (scope == null || scope == "once") && workProjectId.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        put("workProjectId", workProjectId)
+    }
+}
+
+internal fun nativeBusinessResponse(path: String, result: JSONObject): JSONObject {
+    require(result.toString().length <= nativeBusinessResponseLimit(path))
+    if (path == "/personal/v1/offline/sync") {
+        if (result.optInt("version") != 1 || result.optString("algorithm") != "RSA-OAEP-256+A256GCM")
+            throw ApiFailure(502, "BUSINESS_RESPONSE_INVALID")
+        val envelope = JSONObject().put("version", 1).put("algorithm", result.getString("algorithm"))
+        for (key in listOf("aad", "wrappedKey", "iv", "ciphertext")) {
+            val value = result.opt(key)
+            if (value !is String) throw ApiFailure(502, "BUSINESS_RESPONSE_INVALID")
+            envelope.put(key, value)
+        }
+        return envelope
+    }
+    return nativePublicBusiness(
+        result,
+        preview = path.substringBefore('?').matches(Regex("/personal/v1/library/[A-Za-z0-9_-]{1,128}/preview"))
+    ) as JSONObject
+}
+
+internal fun nativePublicBusiness(value: Any?, depth: Int = 0, preview: Boolean = false): Any {
+    if (depth > 8) throw ApiFailure(502, "BUSINESS_RESPONSE_INVALID")
+    return when (value) {
+        is JSONObject -> {
+            val result = JSONObject()
+            val forbidden = setOf("token", "password", "secret", "credential", "cookie", "csrftoken", "apikey",
+                "authorization", "salt", "hash")
+            for (key in value.keys()) {
+                if (key.lowercase() in forbidden) continue
+                result.put(key, if (preview && key in setOf("data", "text") && value.get(key) is String) value.getString(key) else nativePublicBusiness(value.get(key), depth + 1, preview))
+            }
+            result
+        }
+        is JSONArray -> {
+            if (value.length() > 1000) throw ApiFailure(502, "BUSINESS_RESPONSE_INVALID")
+            val result = JSONArray()
+            for (index in 0 until value.length()) result.put(nativePublicBusiness(value.get(index), depth + 1, preview))
+            result
+        }
+        is String -> value.take(16_384)
+        is Number, is Boolean -> value
+        else -> JSONObject.NULL
+    }
+}
+
 internal fun businessHttpResponseLimit(path: String): Int = when {
     path.matches(Regex("/personal/v1/workspaces/[A-Za-z0-9_-]{1,128}/files/read")) -> 12 * 1024 * 1024
     path.matches(Regex("/personal/v1/workspaces/[A-Za-z0-9_-]{1,128}/review/diff")) -> 24 * 1024 * 1024

@@ -1,0 +1,134 @@
+package com.memoweft.weftmate.mobile
+
+import com.memoweft.weftmate.mobile.core.AppearanceMode
+import com.memoweft.weftmate.mobile.core.ApprovalItem
+import com.memoweft.weftmate.mobile.core.ApprovalMode
+import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
+import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.formatDuration
+import com.memoweft.weftmate.mobile.core.friendlyError
+import com.memoweft.weftmate.mobile.ui.components.MarkdownBlock
+import com.memoweft.weftmate.mobile.ui.components.parseMarkdownBlocks
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PureNativeCoreUnitTest {
+    @Test
+    fun timelinePreservesChronologicalOrderOfProgressBeforeNewUserMessage() {
+        val buffer = HostTimelineBuffer()
+        val page = JSONObject().put(
+            "items",
+            JSONArray()
+                .put(JSONObject().put("eventId", "e1").put("seq", 1).put("type", "user.message").put("data", JSONObject().put("text", "第一步")))
+                .put(JSONObject().put("eventId", "e2").put("seq", 2).put("type", "tool.completed").put("data", JSONObject().put("toolCallId", "c1").put("summary", "运行命令").put("durationMs", 12000)))
+                .put(JSONObject().put("eventId", "e3").put("seq", 3).put("type", "assistant.message").put("data", JSONObject().put("text", "已完成第一步")))
+                .put(JSONObject().put("eventId", "e4").put("seq", 4).put("type", "user.message").put("data", JSONObject().put("text", "第二步"))),
+        )
+        buffer.merge(page)
+        val rows = buffer.project()
+        assertEquals(4, rows.size)
+        assertTrue(rows[0] is TimelineRow.UserMessage)
+        assertTrue(rows[1] is TimelineRow.ProgressGroup)
+        assertEquals("用时 12 秒 · 1 步", (rows[1] as TimelineRow.ProgressGroup).summary)
+        assertTrue(rows[2] is TimelineRow.AssistantMessage)
+        assertTrue(rows[3] is TimelineRow.UserMessage)
+        assertEquals("第二步", (rows[3] as TimelineRow.UserMessage).text)
+    }
+
+    @Test
+    fun timelineAppendsPendingApprovalCard() {
+        val buffer = HostTimelineBuffer()
+        val approval = ApprovalItem(
+            id = "00000000-0000-4000-8000-000000000001",
+            sessionId = "s-1",
+            title = "运行终端命令",
+            detail = "需要执行构建",
+            command = "npm run build",
+            status = "pending",
+        )
+        val rows = buffer.project(approvals = listOf(approval))
+        assertEquals(1, rows.size)
+        assertTrue(rows[0] is TimelineRow.ApprovalCard)
+        assertEquals("npm run build", (rows[0] as TimelineRow.ApprovalCard).approval.command)
+    }
+
+    @Test
+    fun markdownParserHandlesStreamingUnclosedCodeBlockAndTable() {
+        val blocks = parseMarkdownBlocks(
+            """
+            # 标题
+            | 列1 | 列2 |
+            | --- | --- |
+            | A | B |
+
+            ```kotlin
+            val x = 1
+            """.trimIndent(),
+        )
+        assertTrue(blocks[0] is MarkdownBlock.Heading)
+        assertTrue(blocks[1] is MarkdownBlock.Table)
+        val code = blocks[2] as MarkdownBlock.Code
+        assertEquals("kotlin", code.language)
+        assertEquals(false, code.closed)
+    }
+
+    @Test
+    fun enumsAndHelpersMapCleanly() {
+        assertEquals(ApprovalMode.Plan, ApprovalMode.fromKey("plan"))
+        assertEquals(ApprovalMode.Auto, ApprovalMode.fromKey("unknown"))
+        assertEquals(AppearanceMode.Dark, AppearanceMode.fromKey("dark"))
+        assertEquals("2 分 5 秒", formatDuration(125_000L))
+        assertTrue(friendlyError(ApiFailure(409, "MODEL_NOT_CONFIGURED")).contains("模型"))
+    }
+
+    @Test
+    fun timelineMergesStepStartedAndCompletedAndNeverSpinsWhenSessionIdle() {
+        val buffer = HostTimelineBuffer()
+        val page = JSONObject().put(
+            "items",
+            JSONArray()
+                .put(JSONObject().put("eventId", "e1").put("seq", 1).put("type", "user.message").put("data", JSONObject().put("text", "l")))
+                .put(JSONObject().put("eventId", "e2").put("seq", 2).put("type", "step.started").put("data", JSONObject().put("stepId", "s1").put("summary", "调用扩展服务")))
+                .put(JSONObject().put("eventId", "e3").put("seq", 3).put("type", "step.completed").put("data", JSONObject().put("stepId", "s1").put("summary", "调用扩展服务")))
+                .put(JSONObject().put("eventId", "e4").put("seq", 4).put("type", "step.started").put("data", JSONObject().put("stepId", "s2").put("summary", "运行命令 Get-ChildItem"))),
+        )
+        buffer.merge(page)
+
+        // When host reports session is NOT running, stale unfinished step must be marked interrupted, not spinning
+        val idleRows = buffer.project(sessionRunning = false)
+        val idleGroup = idleRows[1] as TimelineRow.ProgressGroup
+        assertEquals(false, idleGroup.running)
+        assertEquals("interrupted", idleGroup.state)
+        assertEquals(2, idleGroup.steps.size)
+        assertEquals("done", idleGroup.steps[0].state)
+        assertEquals("cancelled", idleGroup.steps[1].state)
+
+        // When host confirms session IS still running, trailing running step stays running
+        val activeRows = buffer.project(sessionRunning = true)
+        val activeGroup = activeRows[1] as TimelineRow.ProgressGroup
+        assertEquals(true, activeGroup.running)
+        assertEquals("running", activeGroup.state)
+        assertEquals("running", activeGroup.steps[1].state)
+    }
+
+    @Test
+    fun timelineHandlesTurnEndedAbortedWithoutHangingSpinner() {
+        val buffer = HostTimelineBuffer()
+        val page = JSONObject().put(
+            "items",
+            JSONArray()
+                .put(JSONObject().put("eventId", "e1").put("seq", 1).put("type", "step.started").put("data", JSONObject().put("stepId", "s1").put("summary", "运行命令")))
+                .put(JSONObject().put("eventId", "e2").put("seq", 2).put("type", "turn.ended").put("data", JSONObject().put("reason", "aborted"))),
+        )
+        buffer.merge(page)
+        val rows = buffer.project(sessionRunning = false)
+        val group = rows[0] as TimelineRow.ProgressGroup
+        assertEquals(false, group.running)
+        assertEquals("interrupted", group.state)
+        assertEquals("cancelled", group.steps[0].state)
+        assertTrue(rows[1] is TimelineRow.StatusNote)
+    }
+}
