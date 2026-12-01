@@ -2122,7 +2122,7 @@ final class AppleAppModel: ObservableObject {
 
     var accountEpoch: UUID { epoch }
     var assistantClient: PersonalClient { client }
-    var assistantStateDirectory: URL? { localStateDirectory }
+    var assistantStateDirectory: URL? { localStateDirectory ?? timelineStateDirectory }
 
     func draftText(for conversation: ConversationSummary, accountEpoch: UUID) -> String {
         guard accountEpoch == epoch else { return "" }

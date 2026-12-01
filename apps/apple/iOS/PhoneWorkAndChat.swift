@@ -224,7 +224,7 @@ struct PhoneNewConversation: View {
                         ApprovalModeControl(model:app,sessionID:nil,compact:true)
                         if app.modelServicesSupported == true {
                         ServiceModelMenuButton(services: app.modelServices, current: app.mainChat.modelID,
-                            label: app.mainChat.modelID, usesImages: false, thinkingSupported: false, thinking: .constant(false),
+                            label: activeComputerModelLabel, usesImages: false, thinkingSupported: false, thinking: .constant(false),
                             select: { service, item in Task { await app.chooseServiceModel(service, item, conversation: nil) } },
                             add: { modelsOpen = true }, refresh: { Task { await app.refreshServiceMenus() } }, identifier: "phone.new.model")
                         } else {
@@ -265,6 +265,7 @@ struct PhoneNewConversation: View {
     }
     private func send() async {
         busy = true; defer { busy = false }
+        error = nil; app.mainChat.error = nil
         let draft = text, epoch = app.accountEpoch
         app.openedSessionID = nil
         app.phoneCreatingWork = mode == .work
@@ -275,7 +276,10 @@ struct PhoneNewConversation: View {
             if app.projectModels.contains(where: { $0.id == app.mainChat.modelID }) { app.projectModelID = app.mainChat.modelID }
             // The selection remains in the composer; the existing creation flow owns retries and receipts.
             await app.createProjectConversation()
-        } else { await app.mainChat.createSide(fresh: true) }
+        } else {
+            if app.mainChat.chat == nil { await app.mainChat.configure() }
+            await app.mainChat.createSide(fresh: true)
+        }
         guard app.accountEpoch == epoch, let id = app.openedSessionID,
               let row = app.conversations.first(where: { $0.id == id }) else { error = app.projectError ?? app.mainChat.error ?? "还没能新建，请重试。"; return }
         await app.open(row)

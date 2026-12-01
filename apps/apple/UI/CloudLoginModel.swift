@@ -292,7 +292,14 @@ final class CloudLoginModel: ObservableObject {
             guard ticket == operation, authenticated else { return };email=address
         } catch { if ticket == operation { await sessionFailure(error) } }
     }
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if case APIFailure.transport(.cancelled) = error { return true }
+        if (error as? URLError)?.code == .cancelled { return true }
+        return false
+    }
     private func sessionFailure(_ failure: Error) async {
+        if Self.isCancellation(failure) { return }
         if case APIFailure.server(400, "invalid_grant") = failure { await expireSession() }
         else if case APIFailure.notAuthenticated = failure { await expireSession() }
         else if let api = failure as? AppAccountError, api.status == 401 && api.code != "INVALID_CREDENTIALS" { await expireSession() }
@@ -318,6 +325,7 @@ final class CloudLoginModel: ObservableObject {
             try await exchange(id: ticket)
             if ticket == operation,subject != nil { try store.save(Data(id.utf8),key:"computer-preference:"+(subject ?? "")) }
         } catch {
+            if Self.isCancellation(error) { return }
             waiting = true
             if case CloudLoginFailure.hostOffline = error { self.error = connectionMessage(error) }
             else if case APIFailure.transport(_) = error { self.error = connectionMessage(error) }

@@ -43,8 +43,11 @@ struct PhoneDrawer<Panel: View>: ViewModifier {
                 .gesture(gesture, including: progress > 0 ? .all : .none)
                 .allowsHitTesting(progress > 0).accessibilityHidden(true)
             panel().frame(width: width).frame(maxHeight: .infinity)
-                .background(Weave.canvas)
-                .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: AppleTokens.Radius.r24, topTrailingRadius: AppleTokens.Radius.r24))
+                .background(
+                    UnevenRoundedRectangle(bottomTrailingRadius: AppleTokens.Radius.r24, topTrailingRadius: AppleTokens.Radius.r24)
+                        .fill(Weave.canvas)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                )
                 .offset(x: reduceMotion ? 0 : -width * CGFloat(1 - progress))
                 .opacity(reduceMotion ? progress : 1)
                 .accessibilityElement(children: progress > 0 ? .contain : .ignore)

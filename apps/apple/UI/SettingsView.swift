@@ -122,7 +122,7 @@ struct SettingsView: View {
                     }.buttonStyle(.plain).accessibilityIdentifier("settings.logout")
                 }.padding(AppleTokens.Space.p16)
             }.background(Weave.grouped).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
-                .navigationDestination(for: AppleSettingsRoute.self) { route in detail(route).toolbar { if route.categoryID != "run-log" { closeButton } } }
+                .navigationDestination(for: AppleSettingsRoute.self) { route in detail(route).navigationBarTitleDisplayMode(.inline).toolbar { if route.categoryID != "run-log" { closeButton } } }
                 .toolbar { closeButton }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("settingsRoot")
         }

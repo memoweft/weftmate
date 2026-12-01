@@ -6,7 +6,25 @@ import Foundation
 @MainActor public final class HealthKitReader {
     private let store: HKHealthStore
     public init(store: HKHealthStore = HKHealthStore()) { self.store = store }
-    public var available: Bool { HKHealthStore.isHealthDataAvailable() }
+    public static let hasHealthKitEntitlement: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<plist".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else {
+            return true
+        }
+        let plistData = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let dict = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+              let entitlements = dict["Entitlements"] as? [String: Any] else {
+            return false
+        }
+        return (entitlements["com.apple.developer.healthkit"] as? Bool) == true
+        #endif
+    }()
+    public var available: Bool { HKHealthStore.isHealthDataAvailable() && Self.hasHealthKitEntitlement }
     public static func type(for category: HealthCategory) -> HKSampleType {
         switch category {
         case .sleep: HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!

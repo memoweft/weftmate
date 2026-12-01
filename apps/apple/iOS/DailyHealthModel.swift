@@ -50,12 +50,13 @@ import WeftMateCore
     }
     var needsExpansion: Bool { state.connected && state.enabled && state.expandedAuthorization != true }
     func checkExpansion(app: AppleAppModel) async -> Bool {
-        guard needsExpansion else { return false }
+        guard needsExpansion, reader.available else { return false }
         if await reader.needsExpandedAuthorization() { return true }
         do { guard try prepare(app) else { return false }; state.expandedAuthorization = true; try save(); await activate(app: app) } catch { }
         return false
     }
     func expand(app: AppleAppModel) async {
+        guard reader.available else { return }
         do {
             guard try prepare(app) else { return }
             let token = generation

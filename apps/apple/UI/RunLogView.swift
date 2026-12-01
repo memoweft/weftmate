@@ -56,9 +56,9 @@ struct RunLogView: View {
             }
         }
         #else
-        page.navigationTitle("运行记录").toolbar { phoneDone }
+        page.navigationTitle("运行记录").navigationBarTitleDisplayMode(.inline).toolbar { phoneDone }
             .navigationDestination(isPresented: Binding(get: { detail != nil }, set: { if !$0 { detail = nil } })) {
-                if let detail { RunLogDetail(record: detail, records: snapshot?.summary.recentAbnormalRecords ?? []).navigationTitle("记录详情").toolbar { phoneDone } }
+                if let detail { RunLogDetail(record: detail, records: snapshot?.summary.recentAbnormalRecords ?? []).navigationTitle("记录详情").navigationBarTitleDisplayMode(.inline).toolbar { phoneDone } }
             }
         #endif
     }

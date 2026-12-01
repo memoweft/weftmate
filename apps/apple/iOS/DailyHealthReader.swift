@@ -61,7 +61,7 @@ private enum HealthReadingWork {
 @MainActor final class DailyHealthReader {
     let store = HKHealthStore()
     var available: Bool {
-        HKHealthStore.isHealthDataAvailable()
+        HKHealthStore.isHealthDataAvailable() && HealthKitReader.hasHealthKitEntitlement
     }
     static var types: Set<HKSampleType> {
         [HKObjectType.quantityType(forIdentifier: .stepCount)!, HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!,
