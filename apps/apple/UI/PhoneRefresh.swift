@@ -77,6 +77,8 @@ struct PhoneSidebarButton: View {
 private struct PhoneSidebarKey: EnvironmentKey { static let defaultValue: (@MainActor () -> Void)? = nil }
 private struct PhoneOpenConversationKey: EnvironmentKey { static let defaultValue: (@MainActor (String) -> Void)? = nil }
 private struct PhoneNavigationBackKey: EnvironmentKey { static let defaultValue: (@MainActor () -> Void)? = nil }
+private struct PhoneNewChatKey: EnvironmentKey { static let defaultValue: (@MainActor () -> Void)? = nil }
+private struct PhoneSwitchTargetKey: EnvironmentKey { static let defaultValue: (@MainActor (Bool) -> Void)? = nil }
 extension EnvironmentValues {
     var phoneNavigationBack: (@MainActor () -> Void)? {
         get { self[PhoneNavigationBackKey.self] } set { self[PhoneNavigationBackKey.self] = newValue }
@@ -87,27 +89,81 @@ extension EnvironmentValues {
     var phoneSidebar: (@MainActor () -> Void)? {
         get { self[PhoneSidebarKey.self] } set { self[PhoneSidebarKey.self] = newValue }
     }
+    var phoneNewChat: (@MainActor () -> Void)? {
+        get { self[PhoneNewChatKey.self] } set { self[PhoneNewChatKey.self] = newValue }
+    }
+    var phoneSwitchTarget: (@MainActor (Bool) -> Void)? {
+        get { self[PhoneSwitchTargetKey.self] } set { self[PhoneSwitchTargetKey.self] = newValue }
+    }
 }
 struct PhoneChatHeader<Actions: View>: View {
     let title: String
     let status: String
+    let online: Bool?
+    let showPhoneIcon: Bool
+    let sidebarIdentifier: String
+    let onTitleTap: (() -> Void)?
     let actions: Actions
     @Environment(\.phoneSidebar) private var sidebar
     @Environment(\.phoneNavigationBack) private var back
     @Environment(\.dismiss) private var dismiss
-    init(title: String, status: String, @ViewBuilder actions: () -> Actions) {
-        self.title = title; self.status = status; self.actions = actions()
+    init(
+        title: String,
+        status: String,
+        online: Bool? = nil,
+        showPhoneIcon: Bool = false,
+        sidebarIdentifier: String = "phone.sidebar",
+        onTitleTap: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.title = title
+        self.status = status
+        self.online = online
+        self.showPhoneIcon = showPhoneIcon
+        self.sidebarIdentifier = sidebarIdentifier
+        self.onTitleTap = onTitleTap
+        self.actions = actions()
     }
     var body: some View {
         HStack(spacing: AppleTokens.Space.p8) {
             Button { if let back { back() } else if let sidebar { sidebar() } else { dismiss() } } label: { WeftIcon(back == nil ? "sidebar" : "back") }
-                .buttonStyle(PhoneIconStyle()).accessibilityLabel(back == nil ? "打开侧栏" : "返回").accessibilityIdentifier(back == nil ? "phone.sidebar" : "phone.back")
-            VStack(spacing: AppleTokens.Space.p3) {
-                Text(title).font(AppleTokens.Fonts.headline).lineLimit(1)
-                Text(status).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted).lineLimit(1)
-            }.frame(maxWidth: .infinity).accessibilityElement(children: .combine).accessibilityIdentifier("phone.chatTitle")
-            actions.buttonStyle(PhoneIconStyle())
+                .buttonStyle(PhoneIconStyle(quiet: true))
+                .accessibilityLabel(back == nil ? "打开侧栏" : "返回")
+                .accessibilityIdentifier(back == nil ? sidebarIdentifier : "phone.back")
+            titleBlock
+            actions.buttonStyle(PhoneIconStyle(quiet: true))
         }.padding(.horizontal, AppleTokens.Space.p12).padding(.vertical, AppleTokens.Space.p8)
+    }
+    @ViewBuilder private var titleBlock: some View {
+        let content = VStack(spacing: AppleTokens.Space.p3) {
+            HStack(spacing: AppleTokens.Space.p4) {
+                Text(title).font(AppleTokens.Fonts.headline).foregroundStyle(Weave.ink).lineLimit(1)
+                if onTitleTap != nil {
+                    WeftIcon("chevron", size: AppleTokens.Space.p12).foregroundStyle(Weave.muted)
+                }
+            }
+            HStack(spacing: AppleTokens.Space.p5) {
+                if showPhoneIcon {
+                    WeftIcon("phone", size: AppleTokens.Space.p12).foregroundStyle(Weave.accent)
+                } else if let online {
+                    Circle().fill(online ? Weave.status : Weave.muted.opacity(0.45)).frame(width: 7, height: 7)
+                }
+                Text(status).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, AppleTokens.Space.p4)
+        .contentShape(Rectangle())
+        if let onTitleTap {
+            Button(action: onTitleTap) { content }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("phone.chatTitle")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("phone.chatTitle")
+        }
     }
 }
 struct PhoneBottomTabs: View {

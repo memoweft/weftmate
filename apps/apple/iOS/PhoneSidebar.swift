@@ -1,7 +1,7 @@
 import SwiftUI
 import WeftMateCore
 
-/// The same navigation and conversation data sources serve both phone chat modes.
+/// Unified Agent slide-out drawer serving both Computer and Phone-Direct chat modes.
 struct PhoneSidebar: View {
     @ObservedObject var app: AppleAppModel
     @ObservedObject var phone: PhoneStandaloneModel
@@ -11,71 +11,183 @@ struct PhoneSidebar: View {
     let newWork: () -> Void
     let mainConversation: () -> Void
     let navigate: (PhoneSidebarDestination) -> Void
+    var openRoute: (String) -> Void = { _ in }
     let settings: (Bool) -> Void
+    @State private var historyFilter = "all" // all, computer, phone
     @ScaledMetric(relativeTo: .body) private var fontSize = AppleTokens.Phone.listSize
+    private var computerConnected: Bool { app.session != nil && !app.offline.hostOffline }
+    private var hostTitle: String {
+        if app.session != nil { return app.cloudLogin.selectedComputerName }
+        return "手机直连"
+    }
+    private var accountSubtitle: String {
+        if app.session != nil {
+            let mail = app.cloudLogin.email
+            if !mail.isEmpty { return mail + (computerConnected ? " · 已连接" : " · 离线") }
+            return computerConnected ? "电脑已连接" : "电脑离线"
+        }
+        if app.cloudLogin.authenticated {
+            return app.cloudLogin.email.isEmpty ? "已登录账号" : "已登录 " + app.cloudLogin.email
+        }
+        return "点击登录或连接电脑"
+    }
+    private var avatarText: String {
+        let source = app.cloudLogin.email.isEmpty ? hostTitle : app.cloudLogin.email
+        return String(source.prefix(1)).uppercased()
+    }
     var body: some View {
         VStack(spacing: AppleTokens.Space.p0) {
-            HStack {
-                Text("WeftMate").font(AppleTokens.Fonts.headline); Spacer()
-                Button(action: close) { WeftIcon("deny") }.phoneIcon(quiet: true)
-                    .accessibilityLabel("关闭侧栏").accessibilityIdentifier("phone.sidebar.close")
-            }.padding(.horizontal, AppleTokens.Space.p16)
-            HStack {
-                WeftIcon("search", size: AppleTokens.Space.p16).foregroundStyle(Weave.muted)
-                TextField("搜索对话与内容", text: $search).textFieldStyle(.plain)
-                    .frame(minHeight: AppleTokens.Space.p44).contentShape(Rectangle())
-                    .submitLabel(.search).onSubmit { navigate(.conversations) }.accessibilityIdentifier("phone.sidebar.search")
-            }.padding(.horizontal, AppleTokens.Space.p12).frame(minHeight: AppleTokens.Space.p44)
-                .background(Weave.soft, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r12))
-                .padding(.horizontal, AppleTokens.Space.p16)
+            // Top Search pill + circular '+' New Chat button (ChatGPT / Claude mobile pattern)
+            HStack(spacing: AppleTokens.Space.p8) {
+                HStack(spacing: AppleTokens.Space.p8) {
+                    WeftIcon("search", size: AppleTokens.Space.p16).foregroundStyle(Weave.muted)
+                    TextField("搜索对话…", text: $search).textFieldStyle(.plain)
+                        .frame(minHeight: AppleTokens.Space.p44).contentShape(Rectangle())
+                        .submitLabel(.search).onSubmit { navigate(.conversations) }
+                        .accessibilityIdentifier("phone.sidebar.search")
+                }
+                .padding(.horizontal, AppleTokens.Space.p14)
+                .frame(height: AppleTokens.Space.p44)
+                .background(Weave.soft, in: Capsule())
+                .overlay(Capsule().strokeBorder(Weave.line, lineWidth: 0.5))
+
+                PhoneActionMenu {
+                    Button("新建对话", action: newConversation).accessibilityIdentifier("phone.sidebar.newChat")
+                    Button("新建工作", action: newWork).accessibilityIdentifier("phone.sidebar.newWork")
+                } label: {
+                    WeftIcon("plus", size: 20)
+                        .foregroundStyle(Weave.accent)
+                        .frame(width: AppleTokens.Space.p44, height: AppleTokens.Space.p44)
+                        .background(Weave.accentSoft, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建对话")
+                .accessibilityIdentifier("phone.sidebar.new")
+            }
+            .padding(.horizontal, AppleTokens.Space.p16)
+            .padding(.top, AppleTokens.Space.p12)
+            .padding(.bottom, AppleTokens.Space.p8)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: AppleTokens.Space.p4) {
-                    PhoneActionMenu {
-                        Button("新建对话", action: newConversation).accessibilityIdentifier("phone.sidebar.newChat")
-                        Button("新建工作", action: newWork).accessibilityIdentifier("phone.sidebar.newWork")
-                    } label: {
-                        HStack(spacing: AppleTokens.Space.p12) { WeftIcon("compose"); Text("新建对话"); Spacer(minLength: 0) }
-                            .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading).padding(.horizontal, AppleTokens.Space.p12)
-                    }.buttonStyle(.plain).accessibilityIdentifier("phone.sidebar.new")
-                    heading("你的对话")
-                    row("主对话", icon: "chat", id: "phone.sidebar.main", action: mainConversation)
-                    destination(.conversations)
-                    PhoneConversationDirectory(app: app, phone: phone, query: search, recentOnly: true, close: close)
-                    heading("长期留下来的")
+                    // Unified Agent Workspace Entries (replaces bottom tab bar)
+                    row("动态", icon: "bell", id: "phone.sidebar.activity") { openRoute("shell.activity") }
+                    row("健康", icon: "health", id: "phone.sidebar.health") { openRoute("shell.health") }
                     ForEach(PhoneSidebarDestination.lasting) { destination($0) }
-                    heading("工作空间")
                     destination(.projects)
-                }.padding(AppleTokens.Space.p16)
-            }
-            Divider().overlay(Weave.line).padding(.horizontal, AppleTokens.Space.p16)
-            HStack {
-                Button { settings(true) } label: {
-                    HStack(spacing: AppleTokens.Space.p12) {
-                        WeftIcon("account").frame(width: AppleTokens.Space.p36, height: AppleTokens.Space.p36).background(Weave.soft, in: Circle())
-                        VStack(alignment: .leading, spacing: AppleTokens.Space.p3) {
-                            Text(app.cloudLogin.authenticated ? "我的账号" : "登录账号")
-                            Text("个人空间").font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
+
+                    Divider().overlay(Weave.line).padding(.vertical, AppleTokens.Space.p10)
+
+                    // Recent conversations header + All / Computer / Phone filter pills
+                    HStack(spacing: AppleTokens.Space.p6) {
+                        Text("最近对话")
+                            .font(AppleTokens.Fonts.caption)
+                            .foregroundStyle(Weave.muted)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 4)
+                        if app.session != nil || !app.conversations.isEmpty {
+                            HStack(spacing: AppleTokens.Space.p4) {
+                                filterPill("全部", key: "all")
+                                filterPill("电脑", key: "computer")
+                                filterPill("手机", key: "phone")
+                            }
                         }
-                    }.frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p52, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("phone.sidebar.account")
-                Button { settings(false) } label: { WeftIcon("settings") }.phoneIcon(quiet: true)
-                    .accessibilityLabel("设置").accessibilityIdentifier("phone.sidebar.settings")
-            }.padding(AppleTokens.Space.p16)
-        }.font(.system(size: fontSize)).foregroundStyle(Weave.ink).background(Weave.canvas)
+                    }
+                    .padding(.horizontal, AppleTokens.Space.p12)
+                    .padding(.bottom, AppleTokens.Space.p4)
+
+                    PhoneConversationDirectory(
+                        app: app,
+                        phone: phone,
+                        query: search,
+                        recentOnly: true,
+                        sourceFilter: historyFilter,
+                        close: close
+                    )
+
+                    destination(.conversations)
+                }
+                .padding(.horizontal, AppleTokens.Space.p12)
+                .padding(.vertical, AppleTokens.Space.p6)
+            }
+
+            Divider().overlay(Weave.line).padding(.horizontal, AppleTokens.Space.p16)
+
+            // Pinned bottom Account / Computer / Settings card
+            HStack(spacing: AppleTokens.Space.p10) {
+                Button { settings(true) } label: {
+                    HStack(spacing: AppleTokens.Space.p10) {
+                        Text(avatarText)
+                            .font(AppleTokens.Fonts.callout.weight(.semibold))
+                            .foregroundStyle(Weave.onAccent)
+                            .frame(width: AppleTokens.Space.p36, height: AppleTokens.Space.p36)
+                            .background(Weave.accent, in: Circle())
+                        VStack(alignment: .leading, spacing: AppleTokens.Space.p3) {
+                            HStack(spacing: AppleTokens.Space.p6) {
+                                Text(hostTitle).font(AppleTokens.Fonts.callout.weight(.medium)).lineLimit(1)
+                                Circle()
+                                    .fill(computerConnected ? Weave.status : Weave.muted.opacity(0.45))
+                                    .frame(width: 7, height: 7)
+                            }
+                            Text(accountSubtitle)
+                                .font(AppleTokens.Fonts.caption)
+                                .foregroundStyle(Weave.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("phone.sidebar.account")
+
+                Button { settings(false) } label: { WeftIcon("settings", size: 18) }
+                    .phoneIcon(quiet: true)
+                    .accessibilityLabel("设置")
+                    .accessibilityIdentifier("phone.sidebar.settings")
+            }
+            .padding(.horizontal, AppleTokens.Space.p12)
+            .padding(.vertical, AppleTokens.Space.p8)
+            .background(Weave.soft.opacity(0.75), in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous).strokeBorder(Weave.line, lineWidth: 0.5))
+            .padding(.horizontal, AppleTokens.Space.p16)
+            .padding(.vertical, AppleTokens.Space.p12)
+        }
+        .font(.system(size: fontSize))
+        .foregroundStyle(Weave.ink)
+        .background(Weave.canvas)
     }
-    private func heading(_ title: String) -> some View {
-        Text(title).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted)
-            .padding(.top, AppleTokens.Space.p20).padding(.horizontal, AppleTokens.Space.p12).padding(.bottom, AppleTokens.Space.p4)
-            .accessibilityAddTraits(.isHeader)
+    private func filterPill(_ title: String, key: String) -> some View {
+        let selected = historyFilter == key
+        return Button { historyFilter = key } label: {
+            Text(title)
+                .font(AppleTokens.Fonts.caption)
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? Weave.ink : Weave.muted)
+                .padding(.horizontal, AppleTokens.Space.p10)
+                .padding(.vertical, AppleTokens.Space.p4)
+                .background(selected ? Weave.surface : Weave.soft, in: Capsule())
+                .overlay(Capsule().strokeBorder(selected ? Weave.line : .clear, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("phone.sidebar.filter." + key)
     }
     private func destination(_ item: PhoneSidebarDestination) -> some View {
         row(item.title, icon: item.icon, id: "phone.sidebar." + item.rawValue.replacingOccurrences(of: "shell.", with: "")) { navigate(item) }
     }
     private func row(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: AppleTokens.Space.p12) { WeftIcon(icon); Text(title); Spacer(minLength: 0) }
-                .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading).padding(.horizontal, AppleTokens.Space.p12).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
+            HStack(spacing: AppleTokens.Space.p12) {
+                WeftIcon(icon, size: 18).foregroundStyle(Weave.secondary)
+                Text(title).fontWeight(.medium)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading)
+            .padding(.horizontal, AppleTokens.Space.p12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 }
 
@@ -84,6 +196,7 @@ struct PhoneConversationDirectory: View {
     @ObservedObject var phone: PhoneStandaloneModel
     var query: String
     var recentOnly = false
+    var sourceFilter = "all" // all, computer, phone
     var close: () -> Void
     @Environment(\.phoneOpenConversation) private var openConversation
     @AppStorage("phone.conversationMode") private var savedMode = "chat"
@@ -101,28 +214,58 @@ struct PhoneConversationDirectory: View {
                 PhoneConversationModes(selection: Binding(get: { mode }, set: { savedMode = $0.rawValue }))
                 Toggle("查看归档", isOn: $archived).font(AppleTokens.Fonts.callout)
             }
-            if !phone.state.threads.isEmpty {
+            if sourceFilter != "computer" && !phone.state.threads.isEmpty {
                 if !recentOnly { Text("手机上的对话").font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted) }
-                ForEach(Array(phone.state.threads.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }.prefix(recentOnly ? 3 : Int.max))) { thread in
+                ForEach(Array(phone.state.threads.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }.prefix(recentOnly ? 5 : Int.max))) { thread in
+                    let isSelected = phone.showsLocalConversation(connected: app.session != nil, openedSessionID: app.openedSessionID) && phone.state.selected == thread.id
                     Button { phone.select(thread.id); select(thread.id) } label: {
-                        Text(thread.title).lineLimit(2).frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading).contentShape(Rectangle())
+                        HStack(spacing: AppleTokens.Space.p10) {
+                            WeftIcon("phone", size: 15).foregroundStyle(isSelected ? Weave.accent : Weave.muted)
+                            Text(thread.title).lineLimit(1).fontWeight(isSelected ? .semibold : .regular)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, AppleTokens.Space.p10)
+                        .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading)
+                        .background(isSelected ? Weave.accentSoft : .clear, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r12, style: .continuous))
+                        .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("phone.conversation." + thread.id)
                 }
             }
-            if app.cloudLogin.multipleComputers && !recentOnly {
-                ComputerConversationList(cloud: app.cloudLogin, currentHostID: app.session?.hostId, currentConversations: app.conversations, query: query, mode: mode, archived: archived, groups: app.sessionGroups, close: close)
-            } else {
-                ForEach(Array(sections.flatMap(\.rows).prefix(recentOnly ? 3 : Int.max))) { row in
-                    if app.renamingSessionID == row.id { EditableSessionRow(app: app, conversation: row) }
-                    else {
-                        Button { select(row.id) } label: {
-                            HStack { Text(row.title.isEmpty ? "未命名对话" : row.title).lineLimit(2); Spacer(); if row.unread { Circle().fill(Weave.accent).frame(width: 8, height: 8) } }
-                                .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).contextMenu { SessionActions(app: app, conversation: row) }.accessibilityIdentifier("conversationRow." + row.id)
+            if sourceFilter != "phone" {
+                if app.cloudLogin.multipleComputers && !recentOnly {
+                    ComputerConversationList(cloud: app.cloudLogin, currentHostID: app.session?.hostId, currentConversations: app.conversations, query: query, mode: mode, archived: archived, groups: app.sessionGroups, close: close)
+                } else {
+                    let computerRows = recentOnly
+                        ? app.conversations.filter { !$0.archived && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
+                        : sections.flatMap(\.rows)
+                    ForEach(Array(computerRows.prefix(recentOnly ? 8 : Int.max))) { row in
+                        if app.renamingSessionID == row.id { EditableSessionRow(app: app, conversation: row) }
+                        else {
+                            let isSelected = !phone.showsLocalConversation(connected: app.session != nil, openedSessionID: app.openedSessionID) && app.openedSessionID == row.id
+                            Button { select(row.id) } label: {
+                                HStack(spacing: AppleTokens.Space.p10) {
+                                    WeftIcon("desktop", size: 15).foregroundStyle(isSelected ? Weave.accent : Weave.muted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.title.isEmpty ? "未命名对话" : row.title)
+                                            .lineLimit(1)
+                                            .fontWeight(isSelected ? .semibold : .regular)
+                                        if let project = row.projectName, !project.isEmpty {
+                                            Text("项目：" + project).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted).lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    if row.unread { Circle().fill(Weave.accent).frame(width: 8, height: 8) }
+                                }
+                                .padding(.horizontal, AppleTokens.Space.p10)
+                                .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading)
+                                .background(isSelected ? Weave.accentSoft : .clear, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r12, style: .continuous))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain).contextMenu { SessionActions(app: app, conversation: row) }.accessibilityIdentifier("conversationRow." + row.id)
+                        }
                     }
                 }
             }
-        }.padding(.horizontal, AppleTokens.Space.p12)
+        }.padding(.horizontal, AppleTokens.Space.p4)
     }
     private func select(_ id: String) {
         if app.openedSessionID == id { openConversation?(id) }

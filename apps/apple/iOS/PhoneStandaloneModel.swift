@@ -7,10 +7,12 @@ import WeftMateCore
     @Published private(set) var library=PhoneModelLibrary()
     @Published var modelID=""
     @Published var thinkingEnabled=false
+    @Published var preferLocalChat=false
     @Published private(set) var queryingServices=Set<String>()
     var serviceIdentity: String { account }
     var services: [ModelService] { library.services.map(\.service) }
     var selectedServiceModel: ServiceModel? { services.flatMap(\.models).first { $0.matches(modelID) } }
+    var activeModelDisplayName: String { selectedServiceModel?.name ?? currentModel?.model ?? "添加手机模型" }
     var conversationUsesImages: Bool { (messages.flatMap { $0.attachments ?? [] }+attachments).contains(where: \.isImage) }
     @Published var draft="" { didSet {
         guard store != nil, draft != oldValue else { return }
@@ -68,8 +70,10 @@ import WeftMateCore
     }
     func containsConversation(_ id: String?) -> Bool { state.threads.contains { $0.id == id } }
     func showsLocalConversation(connected: Bool, openedSessionID: String?) -> Bool {
-        !connected || containsConversation(openedSessionID)
+        !connected || preferLocalChat || containsConversation(openedSessionID)
     }
+    func switchToPhone() { preferLocalChat = true }
+    func switchToComputer() { preferLocalChat = false }
     private func save(_ next: PhoneChatState) throws {
         guard let store else { throw APIFailure.credentialStorage };try store.save(next);state=next
     }

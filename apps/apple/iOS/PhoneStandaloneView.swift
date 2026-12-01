@@ -10,7 +10,9 @@ struct PhoneStandaloneChat: View {
     @ObservedObject private var cloud: CloudLoginModel
     init(app: AppleAppModel, model: PhoneStandaloneModel) { self.app=app; self.model=model; cloud=app.cloudLogin }
     @State private var modelsOpen=false
+    @State private var targetSheetOpen=false
     @Environment(\.phoneSidebar) private var sidebar
+    @Environment(\.phoneNewChat) private var startNewChat
     @State private var photos=false
     @State private var importing=false
     @State private var camera=false
@@ -50,19 +52,32 @@ struct PhoneStandaloneChat: View {
     var body: some View {
         Group {
             VStack(spacing:AppleTokens.Space.p0) {
+                PhoneChatHeader(
+                    title: model.activeModelDisplayName,
+                    status: app.session != nil && !app.offline.hostOffline
+                        ? "手机直连 · " + cloud.selectedComputerName + " 后台在线"
+                        : "手机直连",
+                    showPhoneIcon: true,
+                    sidebarIdentifier: "phoneChat.sidebar",
+                    onTitleTap: { focused = false; targetSheetOpen = true }
+                ) {
+                    Button { focused = false; startNewChat?() } label: { WeftIcon("plus") }
+                        .accessibilityLabel("新建对话")
+                        .accessibilityIdentifier("phoneChat.new")
+                }
                 if model.messages.isEmpty {
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:AppleTokens.Space.p20) {
-                            Text("从这里开始聊").font(AppleTokens.Fonts.title2.bold())
-                            Text("手机自己就能聊天，电脑可以以后再添加。")
-                            if model.models.isEmpty { PhoneModelEditor(model:model) }
-                            else { Text("模型已经准备好，发一句话试试。") }
-                        }.padding(AppleTokens.Space.p20)
-                    }
+                    PhoneAgentWelcomeView(
+                        app: app,
+                        phone: model,
+                        usingComputer: false,
+                        errorText: model.notice,
+                        onPickPrompt: { prompt in model.draft = prompt; focused = true },
+                        onAddPhoneModel: { focused = false; modelsOpen = true }
+                    )
                 } else {
                     messageTimeline
                 }
-                if let notice=model.notice, !model.models.isEmpty || !model.messages.isEmpty { Text(notice).font(AppleTokens.Fonts.footnote).foregroundStyle(Weave.muted).padding(.horizontal,AppleTokens.Space.p16) }
+                if let notice=model.notice, !model.messages.isEmpty { Text(notice).font(AppleTokens.Fonts.footnote).foregroundStyle(Weave.muted).padding(.horizontal,AppleTokens.Space.p16) }
             }.safeAreaInset(edge:.bottom,spacing:0) {
                 if !model.models.isEmpty {
                     VStack(alignment:.leading,spacing:AppleTokens.Space.p8) {
@@ -76,7 +91,18 @@ struct PhoneStandaloneChat: View {
                             .accessibilityLabel("聊一聊…").accessibilityIdentifier("phoneChat.draft")
                         HStack(spacing:AppleTokens.Space.p4) {
                             plusMenu
-                            Menu { Text("手机聊天没有电脑操作，无需审批。"); Text("连上电脑后可选择操作模式。") } label: { PhoneOperationModeIcon().phoneMenuLabel(circle:true,onCard:true) }.phoneIcon().accessibilityLabel("操作模式，手机聊天").accessibilityIdentifier("phoneChat.mode")
+                            Button { focused = false; targetSheetOpen = true } label: {
+                                HStack(spacing: AppleTokens.Space.p4) {
+                                    WeftIcon("phone", size: 13).foregroundStyle(Weave.accent)
+                                    Text("手机直连").font(AppleTokens.Fonts.caption.weight(.medium)).foregroundStyle(Weave.ink)
+                                }
+                                .padding(.horizontal, AppleTokens.Space.p10)
+                                .frame(minHeight: 34)
+                                .background(Weave.accentSoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("手机直连，点击切换运行端或模型")
+                            .accessibilityIdentifier("phoneChat.mode")
                             ServiceModelMenuButton(services:model.services,current:model.modelID,label:model.selectedServiceModel?.name ?? model.currentModel?.model ?? "尚未配置",usesImages:model.conversationUsesImages,thinkingSupported:model.selectedServiceModel?.deepThinking?.supported == true,thinking:$model.thinkingEnabled,select:{service,item in model.selectServiceModel(service,item)},add:{focused=false;modelsOpen=true},refresh:{Task { for service in model.services { await model.refreshService(service) } }},identifier:"phoneChat.model")
 
                             Spacer(minLength:AppleTokens.Space.p4)
@@ -93,10 +119,9 @@ struct PhoneStandaloneChat: View {
                     }.phoneChatComposer()
                 }
             }.background(Weave.canvas).navigationTitle("WeftMate").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement:.principal) { VStack(spacing:AppleTokens.Space.p3) { Text("WeftMate").font(AppleTokens.Fonts.headline); Text("手机自己答的").font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted) } }
-                    ToolbarItem(placement:.topBarLeading) { Button { focused=false; sidebar?() } label: { WeftIcon("sidebar") }.phoneIcon().accessibilityLabel("对话列表").accessibilityIdentifier("phoneChat.sidebar") }
-                    ToolbarItem(placement:.topBarTrailing) { PhoneAccountMenu(model:app) }
+                .toolbar(.hidden, for: .navigationBar)
+                .sheet(isPresented: $targetSheetOpen) {
+                    PhoneUnifiedModelSheet(app: app, phone: model, onClose: { targetSheetOpen = false })
                 }
                 .navigationDestination(isPresented:$modelsOpen) { PhoneModelsView(model:model) }
         }.fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true,onCompletion:fileCompletion)

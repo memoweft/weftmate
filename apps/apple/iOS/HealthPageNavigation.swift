@@ -31,26 +31,17 @@ struct PhoneWorkspace: View {
     var body: some View {
         VStack(spacing: AppleTokens.Space.p0) {
             PhoneTranscriptHandoffBanner(model: phone)
-            TabView(selection: $tab) {
-                ForEach(PhoneTab.allCases) { item in
-                    Group {
-                        if visited.contains(item) || tab == item {
-                            stack(item, path: navigationPath(for: item))
-                        } else { Color.clear }
-                    }.tag(item)
-                }
-            }
-            if !keyboardVisible {
-                PhoneBottomTabs(selection: $tab, reselect: resetCurrentTab).background(Weave.canvas)
-            }
+            stack(.chat, path: $chatPath)
         }
-        .phoneDrawer(open: $sidebar, canOpenFromEdge: visibleRoots.contains(tab) && currentPath.wrappedValue.isEmpty && !keyboardVisible) {
-            PhoneSidebar(app: model, phone: phone, search: $search, close: { closeSidebar() }, newConversation: newConversation, newWork: newWork, mainConversation: mainConversation, navigate: navigate, settings: { account in
+        .phoneDrawer(open: $sidebar, canOpenFromEdge: visibleRoots.contains(.chat) && chatPath.isEmpty && !keyboardVisible) {
+            PhoneSidebar(app: model, phone: phone, search: $search, close: { closeSidebar() }, newConversation: newConversation, newWork: newWork, mainConversation: mainConversation, navigate: navigate, openRoute: openSidebarRoute, settings: { account in
                 closeSidebar(); settingsAccount = account; settingsOpen = true
             })
         }
         .environment(\.phoneSidebar, { openSidebar() })
         .environment(\.phoneOpenConversation, { openConversation($0) })
+        .environment(\.phoneNewChat, { newConversation() })
+        .environment(\.phoneSwitchTarget, { switchTarget(useComputer: $0) })
         .sheet(isPresented: $settingsOpen) {
             SettingsView(model: model, route: settingsAccount ? .init(categoryID: "account") : nil, onClose: { settingsOpen = false })
         }
@@ -73,9 +64,9 @@ struct PhoneWorkspace: View {
             page(item).onAppear { visibleRoots.insert(item) }.onDisappear { visibleRoots.remove(item) }
                 .navigationDestination(for: String.self) { id in
                     destination(id)
-                        .toolbar(PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" ? .visible : .automatic, for: .navigationBar)
+                        .toolbar(PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" || id == "shell.activity" || id == "shell.health" ? .visible : .automatic, for: .navigationBar)
                         .toolbar {
-                            if PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" {
+                            if PhoneSidebarDestination(rawValue: id) != nil || id == "a16-side-list" || id == "shell.activity" || id == "shell.health" {
                                 ToolbarItem(placement: .topBarTrailing) { PhoneSidebarButton() }
                             }
                         }
@@ -127,6 +118,12 @@ struct PhoneWorkspace: View {
             case .memory: PhoneMemoryWorkspaceView(app: model)
             case .projects: PhoneProjectsPage(app: model)
             }
+        } else if id == "shell.activity" {
+            if model.session == nil { PhoneComputerEmptyPage(app: model, title: "动态", explanation: "这里会显示提醒、任务进展和回顾。") }
+            else { PhoneActivityView(app: model) }
+        } else if id == "shell.health" {
+            if model.session == nil { PhoneLocalHealthView(app: model) }
+            else { HealthPageView(app: model, ask: { text in Task { await ask(text) } }) }
         } else if id == "shell.work" {
             if model.offline.hostOffline, cloud.offlineWorkAuthorization?.supportsTasks == true, model.offline.workSnapshot?.taskRecipient != nil {
                 ScrollView { PhoneOfflineWork(app: model).padding(AppleTokens.Phone.pageInset) }.navigationTitle("新建工作")
@@ -159,30 +156,70 @@ struct PhoneWorkspace: View {
     private func closeSidebar() { withAnimation(PhoneMotion.drawer(reduce: reduceMotion)) { sidebar = false } }
     private func navigate(_ route: PhoneSidebarDestination) {
         closeSidebar()
-        if currentPath.wrappedValue.last != route.rawValue { currentPath.wrappedValue.append(route.rawValue) }
+        if chatPath.last != route.rawValue { chatPath.append(route.rawValue) }
+    }
+    private func openSidebarRoute(_ id: String) {
+        closeSidebar()
+        if chatPath.last != id { chatPath.append(id) }
+    }
+    private func switchTarget(useComputer: Bool) {
+        dismissPhonePreviewKeyboard()
+        if !useComputer {
+            phone.switchToPhone()
+            chatPath = []
+            return
+        }
+        if model.session != nil {
+            phone.switchToComputer()
+            savedMode = "chat"
+            if phone.containsConversation(model.openedSessionID) { model.openedSessionID = nil }
+            chatPath = []
+            return
+        }
+        if let online = cloud.hosts.first(where: \.online) {
+            phone.switchToComputer()
+            savedMode = "chat"
+            chatPath = []
+            Task { await cloud.connectHost(id: online.hostId ?? online.id) }
+        } else if cloud.authenticated {
+            settingsAccount = true
+            settingsOpen = true
+        } else {
+            cloud.requireLogin()
+        }
     }
     private func newConversation() {
         closeSidebar(); tab = .chat; chatPath = []; savedMode = "chat"
         if model.session == nil || phone.showsLocalConversation(connected: model.session != nil, openedSessionID: model.openedSessionID) {
+            phone.switchToPhone()
             phone.newThread(); model.openedSessionID = phone.state.selected
         } else if model.offline.hostOffline { model.offline.newConversation() }
-        else if model.mainChat.capabilities.supports("workAndChat") { model.openedSessionID = nil }
+        else if model.mainChat.capabilities.supports("workAndChat") {
+            phone.switchToComputer()
+            model.openedSessionID = nil
+        }
         else { Task { await model.mainChat.createSide() } }
     }
     private func newWork() {
-        closeSidebar(); tab = .chat; savedMode = "work"; chatPath = ["shell.work"]
+        closeSidebar(); tab = .chat; savedMode = "work"; phone.switchToComputer(); chatPath = ["shell.work"]
     }
     private func mainConversation() {
         closeSidebar(); tab = .chat; chatPath = []
         if let main = model.conversations.first(where: \.isMainChat) {
+            phone.switchToComputer()
             if model.openedSessionID == main.id { openConversation(main.id) } else { model.openedSessionID = main.id }
         }
-        else if model.session != nil { savedMode = "chat"; model.openedSessionID = nil }
-        else if let id = phone.state.threads.first?.id { phone.select(id); model.openedSessionID = id }
+        else if model.session != nil { phone.switchToComputer(); savedMode = "chat"; model.openedSessionID = nil }
+        else if let id = phone.state.threads.first?.id { phone.switchToPhone(); phone.select(id); model.openedSessionID = id }
     }
     private func openConversation(_ id: String?) {
         guard let id else { return }; closeSidebar(); tab = .chat
-        if phone.state.threads.contains(where: { $0.id == id }) { chatPath = []; return }
+        if phone.state.threads.contains(where: { $0.id == id }) {
+            phone.switchToPhone()
+            chatPath = []
+            return
+        }
+        phone.switchToComputer()
         let epoch = model.accountEpoch
         Task {
             if let resolved = await model.resolveOpenedConversation(id), model.accountEpoch == epoch, model.openedSessionID == id {

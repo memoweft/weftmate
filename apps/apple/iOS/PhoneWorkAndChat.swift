@@ -116,14 +116,33 @@ struct PhoneNewConversation: View {
     }
     @State private var projectID = ""
     @State private var modelsOpen = false
+    @State private var targetSheetOpen = false
     @State private var busy = false
     @State private var error: String?
     @FocusState private var focused: Bool
+    @Environment(\.phoneNewChat) private var startNewChat
     private var canWork: Bool { WorkAndChat.canCreateWork(connected: app.session?.verification == .verified && !app.offline.hostOffline && !app.cloudLogin.selectedComputerUnavailable, taskAvailable: app.executionAccount) }
+    private var activeComputerModelLabel: String {
+        let currentID = catalogue.modelID
+        if let serviceModel = app.modelServices.flatMap(\.models).first(where: { $0.matches(currentID) || $0.modelId == currentID }) {
+            return serviceModel.name
+        }
+        if let legacy = catalogue.models.first(where: { $0.id == currentID }) { return legacy.name }
+        return currentID.isEmpty ? "选择模型" : currentID
+    }
     var body: some View {
         VStack(spacing: AppleTokens.Space.p0) {
             if mode == .chat {
-                PhoneChatHeader(title:"新建对话", status:"由 " + app.cloudLogin.selectedComputerName + " 回答") { EmptyView() }
+                PhoneChatHeader(
+                    title: activeComputerModelLabel,
+                    status: app.cloudLogin.selectedComputerName + (app.offline.hostOffline ? " · 离线" : " · 在线"),
+                    online: !app.offline.hostOffline,
+                    onTitleTap: { focused = false; targetSheetOpen = true }
+                ) {
+                    Button { focused = false; startNewChat?() } label: { WeftIcon("plus") }
+                        .accessibilityLabel("新建对话")
+                        .accessibilityIdentifier("phone.new.reset")
+                }
             }
             if mode == .work {
                 ScrollView {
@@ -146,19 +165,23 @@ struct PhoneNewConversation: View {
                     }.padding(AppleTokens.Phone.pageInset)
                 }
             } else {
-                Spacer()
-                VStack(alignment:.leading,spacing:AppleTokens.Space.p12) {
-                    Text("从这里开始聊").font(AppleTokens.Fonts.title2)
-                    Text("问问题、查资料，或说说你的想法。").foregroundStyle(Weave.muted)
-                    if let error { Text(error).foregroundStyle(Weave.danger) }
-                }.padding(AppleTokens.Phone.pageInset).frame(maxWidth:.infinity,alignment:.leading)
-                Spacer()
+                PhoneAgentWelcomeView(
+                    app: app,
+                    phone: app.phoneChat,
+                    usingComputer: true,
+                    errorText: error,
+                    onPickPrompt: { prompt in app.phoneNewConversationDraft = prompt; focused = true },
+                    onAddPhoneModel: { focused = false; targetSheetOpen = true }
+                )
             }
 
         }.safeAreaInset(edge:.bottom,spacing:0) { if mode == .chat { composer } }
             .background(mode == .work ? Weave.grouped : Weave.canvas)
             .navigationTitle("").navigationBarTitleDisplayMode(.inline)
             .toolbar(mode == .work ? .visible : .hidden, for: .navigationBar)
+            .sheet(isPresented: $targetSheetOpen) {
+                PhoneUnifiedModelSheet(app: app, phone: app.phoneChat, onClose: { targetSheetOpen = false })
+            }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true,onCompletion:importCallback)
             .photosPicker(isPresented:$photos,selection:$photoSelection,maxSelectionCount:4,matching:.images)
             .onChange(of:photoSelection) { _,items in
@@ -309,5 +332,351 @@ struct PhoneWorkSwitchCard: View {
         }.padding(AppleTokens.Space.p16).background(Weave.surface, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r24))
             .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r24).strokeBorder(Weave.line))
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.work.switchCard")
+    }
+}
+
+/// Shared Agent Welcome screen with seamless, non-destructive Computer <-> Phone switcher
+/// and 2x2 quick-prompt cards.
+struct PhoneAgentWelcomeView: View {
+    @ObservedObject var app: AppleAppModel
+    @ObservedObject var phone: PhoneStandaloneModel
+    @ObservedObject private var cloud: CloudLoginModel
+    let usingComputer: Bool
+    var errorText: String? = nil
+    let onPickPrompt: (String) -> Void
+    let onAddPhoneModel: () -> Void
+    @Environment(\.phoneSwitchTarget) private var switchTarget
+    @Environment(\.phoneReduceMotion) private var reduceMotion
+    init(
+        app: AppleAppModel,
+        phone: PhoneStandaloneModel,
+        usingComputer: Bool,
+        errorText: String? = nil,
+        onPickPrompt: @escaping (String) -> Void,
+        onAddPhoneModel: @escaping () -> Void
+    ) {
+        self.app = app
+        self.phone = phone
+        self.cloud = app.cloudLogin
+        self.usingComputer = usingComputer
+        self.errorText = errorText
+        self.onPickPrompt = onPickPrompt
+        self.onAddPhoneModel = onAddPhoneModel
+    }
+    private var onlineCloudComputer: CloudDirectoryDevice? { cloud.hosts.first(where: \.online) }
+    private var computerConnected: Bool { app.session != nil && !app.offline.hostOffline }
+    private var computerTabTitle: String {
+        if app.session != nil { return cloud.selectedComputerName }
+        if let online = onlineCloudComputer { return "连回 " + online.computerName }
+        return "连接电脑"
+    }
+    private struct QuickPrompt: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let prompt: String
+    }
+    private var prompts: [QuickPrompt] {
+        if usingComputer {
+            return [
+                .init(id: "todo", icon: "goal", title: "梳理今日待办", prompt: "帮我梳理今天的待办优先级"),
+                .init(id: "notes", icon: "edit", title: "整理笔记要点", prompt: "把下面这段笔记整理成要点清单"),
+                .init(id: "project", icon: "folder", title: "检查电脑项目", prompt: "帮我看看当前工作区有哪些最新进展"),
+                .init(id: "focus", icon: "clock", title: "30 分钟专注计划", prompt: "给我一个 30 分钟专注工作计划"),
+            ]
+        }
+        return [
+            .init(id: "todo", icon: "goal", title: "梳理今日待办", prompt: "帮我梳理今天的待办优先级"),
+            .init(id: "polish", icon: "edit", title: "整理与润色文字", prompt: "把下面这段内容整理成清晰要点并润色"),
+            .init(id: "brainstorm", icon: "model", title: "快速灵感头脑风暴", prompt: "围绕我接下来的想法，给我 5 个可执行的切入点"),
+            .init(id: "focus", icon: "clock", title: "30 分钟专注计划", prompt: "给我一个 30 分钟专注工作计划"),
+        ]
+    }
+    var body: some View {
+        ScrollView {
+            VStack(spacing: AppleTokens.Space.p16) {
+                Spacer(minLength: AppleTokens.Space.p24)
+                ZStack {
+                    RoundedRectangle(cornerRadius: AppleTokens.Radius.r16, style: .continuous)
+                        .fill(Weave.accent)
+                        .frame(width: 52, height: 52)
+                    WeftIcon("chat", size: 24).foregroundStyle(Weave.onAccent)
+                }
+                Text("你好，有什么可以帮你？")
+                    .font(AppleTokens.Fonts.title2.weight(.semibold))
+                    .foregroundStyle(Weave.ink)
+                    .multilineTextAlignment(.center)
+
+                // Segmented Computer <-> Phone switcher (non-destructive 0ms toggle)
+                HStack(spacing: AppleTokens.Space.p4) {
+                    Button {
+                        withAnimation(PhoneMotion.tabs(reduce: reduceMotion)) { switchTarget?(true) }
+                    } label: {
+                        HStack(spacing: AppleTokens.Space.p6) {
+                            if cloud.busy {
+                                ProgressView().controlSize(.mini)
+                            } else if computerConnected {
+                                Circle().fill(Weave.status).frame(width: 7, height: 7)
+                            } else {
+                                WeftIcon("desktop", size: 13).foregroundStyle(usingComputer ? Weave.accent : Weave.muted)
+                            }
+                            Text(computerTabTitle)
+                                .font(AppleTokens.Fonts.caption.weight(usingComputer ? .semibold : .medium))
+                                .foregroundStyle(usingComputer ? Weave.ink : Weave.muted)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, AppleTokens.Space.p12)
+                        .padding(.vertical, AppleTokens.Space.p8)
+                        .background(usingComputer ? Weave.surface : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("phone.target.computer")
+
+                    Button {
+                        withAnimation(PhoneMotion.tabs(reduce: reduceMotion)) { switchTarget?(false) }
+                    } label: {
+                        HStack(spacing: AppleTokens.Space.p5) {
+                            WeftIcon("phone", size: 13).foregroundStyle(!usingComputer ? Weave.accent : Weave.muted)
+                            Text("手机直连")
+                                .font(AppleTokens.Fonts.caption.weight(!usingComputer ? .semibold : .medium))
+                                .foregroundStyle(!usingComputer ? Weave.ink : Weave.muted)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, AppleTokens.Space.p12)
+                        .padding(.vertical, AppleTokens.Space.p8)
+                        .background(!usingComputer ? Weave.surface : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("phone.target.phone")
+                }
+                .padding(AppleTokens.Space.p3)
+                .background(Weave.soft, in: Capsule())
+                .overlay(Capsule().strokeBorder(Weave.line, lineWidth: 0.6))
+
+                Text(usingComputer
+                     ? "可直接操作电脑工作区、文件与审批"
+                     : phone.models.isEmpty
+                        ? "无需电脑在线，用自己的 API 密钥直接在手机上对话"
+                        : "手机直连 " + phone.activeModelDisplayName + " · 随时可切回电脑")
+                    .font(AppleTokens.Fonts.caption)
+                    .foregroundStyle(Weave.muted)
+                    .multilineTextAlignment(.center)
+
+                if let errorText, !errorText.isEmpty {
+                    InlineNotice(message: errorText, isError: true)
+                }
+
+                if !usingComputer && phone.models.isEmpty {
+                    VStack(alignment: .leading, spacing: AppleTokens.Space.p12) {
+                        Text("添加手机直连模型").font(AppleTokens.Fonts.headline)
+                        Text("支持 DeepSeek、小米 MiMo、OpenAI、Claude、通义千问等标准 API。电脑连接会保留在后台，随时一键切回。")
+                            .font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+                        PhoneModelEditor(model: phone)
+                    }
+                    .padding(AppleTokens.Space.p16)
+                    .background(Weave.surface, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r16, style: .continuous).strokeBorder(Weave.line, lineWidth: 0.6))
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: AppleTokens.Space.p10), GridItem(.flexible(), spacing: AppleTokens.Space.p10)], spacing: AppleTokens.Space.p10) {
+                        ForEach(prompts) { item in
+                            Button { onPickPrompt(item.prompt) } label: {
+                                VStack(alignment: .leading, spacing: AppleTokens.Space.p6) {
+                                    WeftIcon(item.icon, size: 18).foregroundStyle(Weave.accent)
+                                    Text(item.title)
+                                        .font(AppleTokens.Fonts.callout.weight(.semibold))
+                                        .foregroundStyle(Weave.ink)
+                                        .lineLimit(1)
+                                    Text(item.prompt)
+                                        .font(AppleTokens.Fonts.caption)
+                                        .foregroundStyle(Weave.muted)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .padding(AppleTokens.Space.p14)
+                                .background(Weave.surface, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r16, style: .continuous).strokeBorder(Weave.line, lineWidth: 0.6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, AppleTokens.Space.p8)
+                }
+            }
+            .padding(.horizontal, AppleTokens.Space.p20)
+            .padding(.bottom, AppleTokens.Space.p24)
+        }
+    }
+}
+
+/// Unified bottom sheet for choosing execution target (Computer vs Phone-Direct) and model.
+struct PhoneUnifiedModelSheet: View {
+    @ObservedObject var app: AppleAppModel
+    @ObservedObject var phone: PhoneStandaloneModel
+    @ObservedObject private var cloud: CloudLoginModel
+    let onClose: () -> Void
+    @Environment(\.phoneSwitchTarget) private var switchTarget
+    @State private var section: Int
+    @State private var testFeedback: (Bool, String)?
+    @State private var managePhoneModels = false
+    @State private var manageHostModels = false
+    init(app: AppleAppModel, phone: PhoneStandaloneModel, onClose: @escaping () -> Void) {
+        self.app = app
+        self.phone = phone
+        self.cloud = app.cloudLogin
+        self.onClose = onClose
+        let usingComputer = app.session != nil && !phone.showsLocalConversation(connected: app.session != nil, openedSessionID: app.openedSessionID)
+        _section = State(initialValue: usingComputer ? 0 : 1)
+    }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppleTokens.Space.p14) {
+                    // Top 2-segment switcher inside the sheet
+                    HStack(spacing: AppleTokens.Space.p4) {
+                        segmentButton(title: app.session != nil ? cloud.selectedComputerName : "电脑端", icon: "desktop", onlineDot: app.session != nil && !app.offline.hostOffline, index: 0)
+                        segmentButton(title: "手机直连", icon: "phone", onlineDot: false, index: 1)
+                    }
+                    .padding(AppleTokens.Space.p4)
+                    .background(Weave.soft, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous).strokeBorder(Weave.line, lineWidth: 0.5))
+
+                    if section == 0 {
+                        computerSection
+                    } else {
+                        phoneSection
+                    }
+                }
+                .padding(AppleTokens.Space.p16)
+            }
+            .background(Weave.canvas)
+            .navigationDestination(isPresented: $managePhoneModels) { PhoneModelsView(model: phone) }
+            .sheet(isPresented: $manageHostModels) { SettingsView(model: app, route: .init(categoryID: "models"), onClose: { manageHostModels = false }) }
+        }
+        .phoneSheet("选择运行端与模型", close: onClose)
+    }
+    private func segmentButton(title: String, icon: String, onlineDot: Bool, index: Int) -> some View {
+        let selected = section == index
+        return Button { section = index; testFeedback = nil } label: {
+            HStack(spacing: AppleTokens.Space.p6) {
+                if onlineDot {
+                    Circle().fill(Weave.status).frame(width: 7, height: 7)
+                } else {
+                    WeftIcon(icon, size: 14).foregroundStyle(selected ? Weave.accent : Weave.muted)
+                }
+                Text(title).font(AppleTokens.Fonts.callout.weight(selected ? .semibold : .medium)).lineLimit(1)
+            }
+            .foregroundStyle(selected ? Weave.ink : Weave.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, AppleTokens.Space.p10)
+            .background(selected ? Weave.surface : .clear, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+    @ViewBuilder private var computerSection: some View {
+        if app.session != nil {
+            if !app.modelServices.isEmpty {
+                ForEach(app.modelServices) { service in
+                    let enabledModels = service.models.filter(\.enabled)
+                    if !enabledModels.isEmpty {
+                        if app.modelServices.count > 1 {
+                            Text(service.name).font(AppleTokens.Fonts.caption.weight(.semibold)).foregroundStyle(Weave.muted).padding(.top, AppleTokens.Space.p4)
+                        }
+                        ForEach(enabledModels) { item in
+                            let selected = !phone.preferLocalChat && (item.matches(app.mainChat.modelID) || item.modelId == app.mainChat.modelID)
+                            modelOptionRow(title: item.name, subtitle: service.name + " · " + item.modelId, icon: "desktop", selected: selected) {
+                                switchTarget?(true)
+                                Task { await app.chooseServiceModel(service, item, conversation: nil) }
+                                onClose()
+                            }
+                        }
+                    }
+                }
+            } else if !app.mainChat.models.isEmpty {
+                ForEach(app.mainChat.models.filter(\.configured)) { item in
+                    let selected = !phone.preferLocalChat && item.id == app.mainChat.modelID
+                    modelOptionRow(title: item.name, subtitle: cloud.selectedComputerName, icon: "desktop", selected: selected) {
+                        switchTarget?(true)
+                        app.mainChat.modelID = item.id
+                        onClose()
+                    }
+                }
+            } else {
+                Text("电脑端暂无可用模型，可在设置中配置。").font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+            }
+            Button("管理电脑模型服务") { manageHostModels = true }.buttonStyle(OutlineActionStyle())
+        } else {
+            let online = cloud.hosts.first(where: \.online)
+            VStack(alignment: .leading, spacing: AppleTokens.Space.p10) {
+                Text(online != nil ? "电脑 " + online!.computerName + " 在线" : "连接你的 WeftMate 电脑")
+                    .font(AppleTokens.Fonts.headline)
+                Text("连接电脑后可调用电脑端模型、查看项目文件与处理审批；你添加的手机模型会一直保留，随时可切回。")
+                    .font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+                Button(online != nil ? "一键连回 " + online!.computerName : "登录并连接电脑") {
+                    switchTarget?(true)
+                    onClose()
+                }
+                .buttonStyle(PrimaryActionStyle())
+            }
+            .padding(AppleTokens.Space.p16)
+            .background(Weave.soft, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous))
+        }
+    }
+    @ViewBuilder private var phoneSection: some View {
+        if phone.services.isEmpty && phone.models.isEmpty {
+            VStack(alignment: .leading, spacing: AppleTokens.Space.p10) {
+                Text("还没有配置手机直连模型").font(AppleTokens.Fonts.headline)
+                Text("支持 DeepSeek、小米 MiMo、OpenAI、Claude、通义千问等标准 API，密钥使用系统钥匙串加密保存。切换手机直连不会断开电脑。")
+                    .font(AppleTokens.Fonts.callout).foregroundStyle(Weave.muted)
+                Button("添加手机模型服务") { managePhoneModels = true }.buttonStyle(PrimaryActionStyle())
+            }
+            .padding(AppleTokens.Space.p16)
+            .background(Weave.soft, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r14, style: .continuous))
+        } else {
+            ForEach(phone.services) { service in
+                ForEach(service.models.filter(\.enabled)) { item in
+                    let selected = (phone.preferLocalChat || app.session == nil) && (item.matches(phone.modelID) || item.modelId == phone.modelID)
+                    modelOptionRow(title: item.name, subtitle: service.name + " · " + item.modelId, icon: "model", selected: selected) {
+                        phone.selectServiceModel(service, item)
+                        switchTarget?(false)
+                        onClose()
+                    }
+                }
+            }
+            if let current = phone.currentModel {
+                Button {
+                    Task {
+                        let ok = await phone.test(current)
+                        testFeedback = (ok, phone.notice ?? (ok ? "连通性测试成功" : "连接失败，请检查密钥与网络"))
+                    }
+                } label: {
+                    Text(phone.testing ? "正在测试连通性…" : "测试当前手机模型连通性").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(OutlineActionStyle())
+                .disabled(phone.testing)
+            }
+            if let (ok, message) = testFeedback {
+                InlineNotice(message: message, isError: !ok)
+            }
+            Button("+ 添加或管理手机模型服务") { managePhoneModels = true }.buttonStyle(OutlineActionStyle())
+        }
+    }
+    private func modelOptionRow(title: String, subtitle: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: AppleTokens.Space.p12) {
+                WeftIcon(icon, size: 18).foregroundStyle(selected ? Weave.accent : Weave.muted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(AppleTokens.Fonts.body.weight(.medium)).foregroundStyle(Weave.ink).lineLimit(1)
+                    Text(subtitle).font(AppleTokens.Fonts.caption).foregroundStyle(Weave.muted).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if selected { WeftIcon("allow", size: 16).foregroundStyle(Weave.accent) }
+            }
+            .padding(.horizontal, AppleTokens.Space.p14)
+            .padding(.vertical, AppleTokens.Space.p12)
+            .background(selected ? Weave.accentSoft : Weave.surface, in: RoundedRectangle(cornerRadius: AppleTokens.Radius.r12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: AppleTokens.Radius.r12, style: .continuous).strokeBorder(selected ? Weave.accent.opacity(0.4) : Weave.line, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
     }
 }

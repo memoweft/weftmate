@@ -13,6 +13,9 @@ struct MainChatView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @State private var showingModels = false
+    #if os(iOS)
+    @State private var showingTargetSheet = false
+    #endif
     @State private var dictationPopover = false
     @State private var showingUsage = false
     @Environment(\.scenePhase) private var scenePhase
@@ -56,7 +59,26 @@ struct MainChatView: View {
         VStack(spacing: AppleTokens.Space.p0) {
             #if os(iOS)
             if initialDate == nil {
-            PhoneChatHeader(title: model.capabilities.supports("workAndChat") ? (model.chat?.displayTitle ?? model.chat?.title ?? "对话") : PhonePresentation.title(main:true,assistant:"小纬",conversation:model.chat?.title ?? ""), status: model.capabilities.supports("workAndChat") ? (model.chat.map { WorkAndChat.subtitle($0.summary, computer: app.cloudLogin.selectedComputerName) } ?? app.phoneConnectionStatus) : app.phoneConnectionStatus) {
+            let activeModelTitle: String = {
+                let id = model.modelID
+                if let svc = app.modelServices.flatMap(\.models).first(where: { $0.matches(id) || $0.modelId == id }) { return svc.name }
+                if let legacy = model.models.first(where: { $0.id == id }) { return legacy.name }
+                return model.capabilities.supports("workAndChat") ? (model.chat?.displayTitle ?? model.chat?.title ?? "对话") : PhonePresentation.title(main:true,assistant:"小纬",conversation:model.chat?.title ?? "")
+            }()
+            let chatSubtitle: String = {
+                let host = app.cloudLogin.selectedComputerName
+                let title = (model.chat?.displayTitle ?? model.chat?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty && title != "新对话" && title != activeModelTitle {
+                    return host + " · " + title
+                }
+                return host + (app.offline.hostOffline ? " · 离线" : " · 在线")
+            }()
+            PhoneChatHeader(
+                title: activeModelTitle,
+                status: chatSubtitle,
+                online: !app.offline.hostOffline,
+                onTitleTap: { draftFocused = false; showingTargetSheet = true }
+            ) {
                 Menu {
                     Button("跳日期", image: ImageResource(name: "wm-clock", bundle: .main)) { draftFocused = false; choosingDate = true }.accessibilityIdentifier("mainChat.date")
                     Button("搜索", image: ImageResource(name: "wm-search", bundle: .main)) { draftFocused = false; searching.toggle() }.disabled(!model.capabilities.supports("chatSearch")).accessibilityIdentifier("mainChat.search")
@@ -156,6 +178,9 @@ struct MainChatView: View {
         }
         .sheet(isPresented: $showingUsage) { SettingsView(model: app, route: .usage(sessionID: model.chat?.activeSessionId), onClose: { showingUsage = false }) }
         .sheet(isPresented: $showingModels) { SettingsView(model: app, route: .init(categoryID: "models"), onClose: { showingModels = false }) }
+        #if os(iOS)
+        .sheet(isPresented: $showingTargetSheet) { PhoneUnifiedModelSheet(app: app, phone: app.phoneChat, onClose: { showingTargetSheet = false }) }
+        #endif
         #if os(iOS)
         .navigationDestination(isPresented: $model.resourceVisible) { MainChatResourcesView(app: app, model: model, embedded: true) }
         #else
