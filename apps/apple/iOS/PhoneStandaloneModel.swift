@@ -311,6 +311,21 @@ import WeftMateCore
         do { guard let store else { return }; let next=models.filter { $0.id != id }; try store.saveModels(next);try saveLibrary(PhoneModelLibrary.migrate(next));modelID=next.first?.id ?? "" }
         catch { notice="模型没能删除，请重试。" }
     }
+    private static func friendlyNetworkError(_ error: Error, fallback: String) -> String {
+        if let attachmentError = error as? PhoneAttachmentFailure { return attachmentError.message }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut: return "连接超时，请检查网络或代理设置。"
+            case .notConnectedToInternet: return "当前没有网络连接。"
+            case .cannotFindHost, .dnsLookupFailed: return "找不到该接口域名，请核对地址。"
+            case .cannotConnectToHost: return "无法连接到目标服务器，请核对地址与端口。"
+            case .networkConnectionLost: return "网络连接中断，请稍后重试。"
+            case .secureConnectionFailed, .serverCertificateUntrusted: return "安全证书校验失败，请核对 HTTPS 地址。"
+            default: break
+            }
+        }
+        return fallback
+    }
     func test(_ value: PhoneModelConfiguration) async -> Bool {
         guard !testing else { return false }; diagnose("test-start"); testing=true; notice=nil; let ticket=epoch
         defer { if epoch == ticket { testing=false } }
@@ -318,11 +333,22 @@ import WeftMateCore
             let r=try value.request(messages:[["role":"user","content":"请只回复：你好。"]],stream:false,allowLoopback:allowLoopback)
             diagnose("test-request");let (data,response)=try await network.data(for:r)
             guard ticket == epoch, !Task.isCancelled else { diagnose("test-stale");return false }
-            guard let status=response as? HTTPURLResponse,(200...299).contains(status.statusCode),
-                  let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],let choices=object["choices"] as? [[String:Any]],
+            guard let status=response as? HTTPURLResponse else { throw OfflineFailure.model }
+            if !(200...299).contains(status.statusCode) {
+                diagnose("test-failed")
+                if status.statusCode == 401 || status.statusCode == 403 {
+                    notice="认证失败（HTTP \(status.statusCode)），请核对 API 密钥。"
+                } else if status.statusCode == 404 {
+                    notice="接口或模型不存在（HTTP 404），请核对地址与模型 ID。"
+                } else {
+                    notice="模型接口返回 HTTP \(status.statusCode)，请检查配置或余额。"
+                }
+                return false
+            }
+            guard let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],let choices=object["choices"] as? [[String:Any]],
                   let message=choices.first?["message"] as? [String:Any],let content=message["content"] as? String,!content.isEmpty else { throw OfflineFailure.model }
             diagnose("test-success");notice="连接成功，可以保存并开始聊天。"; return true
-        } catch { diagnose("test-failed");if ticket == epoch { notice="连接没成功，请核对地址、模型名称和密钥。" }; return false }
+        } catch { diagnose("test-failed");if ticket == epoch { notice=Self.friendlyNetworkError(error, fallback: "连接没成功，请核对地址、模型名称和密钥。") }; return false }
     }
     private func persist() throws {
         guard let store else { throw APIFailure.credentialStorage }
@@ -510,7 +536,7 @@ import WeftMateCore
                 state.pending = .init();state.pending?.attachments=user.attachments ?? [];draft=user.text
             }
             try? persist()
-            notice=(error as? PhoneAttachmentFailure)?.message ?? "这次没回复，可以重试。"
+            notice=Self.friendlyNetworkError(error, fallback: "这次没回复，可以重试。")
         }
     }
 }

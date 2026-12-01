@@ -6,7 +6,7 @@ on:
       focus:
         description: Native checks to run
         type: choice
-        options: [all, watch-routing]
+        options: [all, watch-routing, ios-ipa]
         default: all
 
 permissions:
@@ -21,7 +21,7 @@ env:
 
 jobs:
   core:
-    if: inputs.focus != 'watch-routing'
+    if: inputs.focus == 'all'
     name: Swift core (blocking) and state report
     runs-on: macos-26
     timeout-minutes: 45
@@ -79,7 +79,7 @@ jobs:
           retention-days: 7
 
   build:
-    if: inputs.focus != 'watch-routing'
+    if: inputs.focus == 'all'
     name: ${{ matrix.platform }} build (blocking)
     runs-on: macos-26
     timeout-minutes: 60
@@ -130,7 +130,7 @@ jobs:
           retention-days: 7
 
   phone-tests:
-    if: inputs.focus != 'watch-routing'
+    if: inputs.focus == 'all'
     name: iPhone UI report (${{ matrix.group }})
     runs-on: macos-26
     timeout-minutes: 90
@@ -183,7 +183,7 @@ jobs:
 
   report:
     name: Apple baseline summary
-    if: always() && inputs.focus != 'watch-routing'
+    if: always() && inputs.focus == 'all'
     needs: [core, build, phone-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -236,3 +236,54 @@ jobs:
           name: watch-routing-acceptance
           path: ${{ runner.temp }}/watch-results
           retention-days: 7
+
+  ios-ipa:
+    name: Unsigned iOS device IPA (sideload)
+    if: inputs.focus == 'ios-ipa'
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          mkdir -p "$RUNNER_TEMP/apple-ipa"
+      - name: Build unsigned ARM64 iOS Release app
+        run: |
+          set -o pipefail
+          xcodebuild -project WeftMate.xcodeproj -scheme WeftMatePhone -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/apple-ipa-build" \
+            -jobs 4 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee "$RUNNER_TEMP/apple-ipa/build.log"
+      - name: Package sideload-ready unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/apple-ipa-build/Build/Products/Release-iphoneos/WeftMatePhone.app"
+          test -d "$APP_PATH"
+          STAGE="$RUNNER_TEMP/apple-ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/WeftMatePhone.app"
+          # Strip Watch companion and signature metadata so free personal Apple IDs
+          # (Sideloadly / SideStore / AltStore) only need 1 App ID and no WatchKit profile.
+          rm -rf "$STAGE/Payload/WeftMatePhone.app/Watch"
+          rm -rf "$STAGE/Payload/WeftMatePhone.app/_CodeSignature"
+          rm -f "$STAGE/Payload/WeftMatePhone.app/embedded.mobileprovision"
+          (cd "$STAGE" && zip -qr "$RUNNER_TEMP/apple-ipa/WeftMate-iOS-unsigned.ipa" Payload)
+          (cd "$RUNNER_TEMP/apple-ipa" && shasum -a 256 WeftMate-iOS-unsigned.ipa | tee SHA256SUMS.txt)
+          ls -lh "$RUNNER_TEMP/apple-ipa/WeftMate-iOS-unsigned.ipa"
+      - name: Upload unsigned IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weftmate-ios-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/apple-ipa/WeftMate-iOS-unsigned.ipa
+            ${{ runner.temp }}/apple-ipa/SHA256SUMS.txt
+            ${{ runner.temp }}/apple-ipa/build.log
+          retention-days: 14

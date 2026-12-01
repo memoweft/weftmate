@@ -31,9 +31,10 @@ struct PhoneSidebar: View {
         }
         return "点击登录或连接电脑"
     }
-    private var avatarText: String {
-        let source = app.cloudLogin.email.isEmpty ? hostTitle : app.cloudLogin.email
-        return String(source.prefix(1)).uppercased()
+    private var avatarText: String? {
+        if !app.cloudLogin.email.isEmpty { return String(app.cloudLogin.email.prefix(1)).uppercased() }
+        if app.session != nil, !hostTitle.isEmpty { return String(hostTitle.prefix(1)).uppercased() }
+        return nil
     }
     var body: some View {
         VStack(spacing: AppleTokens.Space.p0) {
@@ -117,11 +118,18 @@ struct PhoneSidebar: View {
             HStack(spacing: AppleTokens.Space.p10) {
                 Button { settings(true) } label: {
                     HStack(spacing: AppleTokens.Space.p10) {
-                        Text(avatarText)
-                            .font(AppleTokens.Fonts.callout.weight(.semibold))
-                            .foregroundStyle(Weave.onAccent)
-                            .frame(width: AppleTokens.Space.p36, height: AppleTokens.Space.p36)
-                            .background(Weave.accent, in: Circle())
+                        Group {
+                            if let avatarText {
+                                Text(avatarText)
+                                    .font(AppleTokens.Fonts.callout.weight(.semibold))
+                                    .foregroundStyle(Weave.onAccent)
+                            } else {
+                                WeftIcon("account", size: 18)
+                                    .foregroundStyle(Weave.onAccent)
+                            }
+                        }
+                        .frame(width: AppleTokens.Space.p36, height: AppleTokens.Space.p36)
+                        .background(Weave.accent, in: Circle())
                         VStack(alignment: .leading, spacing: AppleTokens.Space.p3) {
                             HStack(spacing: AppleTokens.Space.p6) {
                                 Text(hostTitle).font(AppleTokens.Fonts.callout.weight(.medium)).lineLimit(1)
