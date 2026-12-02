@@ -12,6 +12,8 @@ import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
 import com.memoweft.weftmate.mobile.core.floatToPcm16
 import com.memoweft.weftmate.mobile.core.formatDuration
 import com.memoweft.weftmate.mobile.core.friendlyError
+import com.memoweft.weftmate.mobile.core.isRemoteUpdateNewer
+import com.memoweft.weftmate.mobile.core.parseAppUpdateManifest
 import com.memoweft.weftmate.mobile.core.parseHostApprovalRow
 import com.memoweft.weftmate.mobile.core.stripMarkdownForSpeech
 import com.memoweft.weftmate.mobile.ui.components.MarkdownBlock
@@ -201,6 +203,30 @@ class PureNativeCoreUnitTest {
         val (shortWait, carried) = extractCohesiveSpeechChunks("抱歉搞错了！", flush = false, isFirstChunk = true)
         assertEquals(emptyList<String>(), shortWait)
         assertEquals("抱歉搞错了！", carried)
+    }
+
+    @Test
+    fun appUpdateManifestParsesAndDetectsNewerBuilds() {
+        val raw = """
+            {
+              "channel": "preview",
+              "versionCode": 67,
+              "versionName": "0.8.52",
+              "buildId": "20261203-abc123",
+              "apkUrl": "https://weftmate.com/updates/android/preview/WeftMate-android-0.8.52-67.apk",
+              "sizeBytes": 89670641,
+              "sha256": "ABCDEF0123456789",
+              "notes": "测试香港极速推送更新"
+            }
+        """.trimIndent()
+        val parsed = parseAppUpdateManifest(raw)
+        assertTrue(parsed != null)
+        assertEquals(67, parsed!!.versionCode)
+        assertEquals("abcdef0123456789", parsed.sha256)
+        assertTrue(isRemoteUpdateNewer(66, "20261202-66", parsed))
+        assertTrue(isRemoteUpdateNewer(67, "20261202-67", parsed))
+        assertEquals(false, isRemoteUpdateNewer(67, "20261203-abc123", parsed))
+        assertEquals(false, isRemoteUpdateNewer(68, "20261204-next", parsed))
     }
 
     @Test

@@ -15,6 +15,7 @@ import com.memoweft.weftmate.mobile.ActivityNotificationPolicy
 import com.memoweft.weftmate.mobile.ActivityNotifications
 import com.memoweft.weftmate.mobile.ApiFailure
 import com.memoweft.weftmate.mobile.AttachmentStore
+import com.memoweft.weftmate.mobile.BuildConfig
 import com.memoweft.weftmate.mobile.ChatAttachment
 import com.memoweft.weftmate.mobile.Endpoints
 import com.memoweft.weftmate.mobile.HostIdentity
@@ -55,6 +56,7 @@ class WeftAppState(
     private val cloudAuthEngine = CloudAuthEngine(secrets, api)
     private val hostTimeline = HostTimelineBuffer()
     private val localVoiceEngine = LocalVoiceEngine(context, scope)
+    private val appUpdateEngine = AppUpdateEngine(context)
 
     // Navigation & Theme
     var currentTab by mutableStateOf(AppTab.Chat)
@@ -130,6 +132,26 @@ class WeftAppState(
         private set
     private var voiceDownloadJob: Job? = null
     private var pendingVoiceModeAfterDownload: String? = null
+
+    // In-App Self-Update (served from official WeftMate HTTPS update channel)
+    var availableUpdate by mutableStateOf<AppUpdateManifest?>(null)
+        private set
+    var showUpdateDialog by mutableStateOf(false)
+    var updateCheckBusy by mutableStateOf(false)
+        private set
+    var updateDownloadBusy by mutableStateOf(false)
+        private set
+    var updateDownloadProgress by mutableFloatStateOf(0f)
+        private set
+    var updateDownloadLabel by mutableStateOf("")
+        private set
+    var updateError by mutableStateOf("")
+        private set
+    var downloadedUpdateApk by mutableStateOf<java.io.File?>(null)
+        private set
+    private var updateDownloadJob: Job? = null
+    private var updateDownloadCancelled = false
+    private var dismissedUpdateKey = ""
 
     // Host Settings Sub-page States
     var settingsLoading by mutableStateOf(false)
@@ -289,6 +311,7 @@ class WeftAppState(
     fun bootstrap() {
         scope.launch {
             refreshVoicePackStatus()
+            launch { checkAppUpdate(silent = true) }
             val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
             cloudSession = cloudAuthEngine.savedCloudSession()
             if (cloudSession != null) {
@@ -1719,6 +1742,111 @@ class WeftAppState(
         voiceCallActive = false
         voiceCallMuted = false
         voiceAmplitude = 0f
+    }
+
+    // ---- In-App Self-Update ----
+
+    fun checkAppUpdate(silent: Boolean = false) {
+        if (updateCheckBusy) return
+        val feedUrl = BuildConfig.UPDATE_FEED_URL.trim()
+        if (feedUrl.isEmpty()) {
+            if (!silent) showNotice("当前构建未配置更新源")
+            return
+        }
+        scope.launch {
+            updateCheckBusy = true
+            if (!silent) updateError = ""
+            try {
+                val manifest = appUpdateEngine.fetchLatestManifest(feedUrl)
+                if (manifest != null && isRemoteUpdateNewer(BuildConfig.VERSION_CODE, BuildConfig.BUILD_ID, manifest)) {
+                    val key = "${manifest.versionCode}:${manifest.buildId}"
+                    val prevKey = availableUpdate?.let { "${it.versionCode}:${it.buildId}" }
+                    if (prevKey != key) {
+                        downloadedUpdateApk = null
+                    }
+                    availableUpdate = manifest
+                    if (!silent || dismissedUpdateKey != key) {
+                        showUpdateDialog = true
+                    }
+                } else {
+                    availableUpdate = null
+                    if (!silent) {
+                        showNotice("当前已是最新版本（v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}）")
+                    }
+                }
+            } catch (e: Exception) {
+                if (!silent) {
+                    showNotice("检查更新失败：${friendlyError(e)}")
+                }
+            } finally {
+                updateCheckBusy = false
+            }
+        }
+    }
+
+    fun startAppUpdateDownload() {
+        val manifest = availableUpdate ?: return
+        if (updateDownloadBusy) return
+        val existing = downloadedUpdateApk
+        if (existing != null && existing.isFile) {
+            installDownloadedUpdate()
+            return
+        }
+        updateDownloadCancelled = false
+        updateDownloadBusy = true
+        updateDownloadProgress = 0f
+        updateDownloadLabel = "正在连接更新服务器…"
+        updateError = ""
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch {
+            try {
+                val apkFile = appUpdateEngine.downloadUpdateApk(
+                    manifest = manifest,
+                    isCancelled = { updateDownloadCancelled },
+                    onProgress = { progress, label ->
+                        scope.launch(Dispatchers.Main) {
+                            updateDownloadProgress = progress
+                            updateDownloadLabel = label
+                        }
+                    },
+                )
+                downloadedUpdateApk = apkFile
+                updateDownloadBusy = false
+                installDownloadedUpdate()
+            } catch (e: CancellationException) {
+                updateDownloadBusy = false
+                updateDownloadLabel = ""
+            } catch (e: Exception) {
+                updateDownloadBusy = false
+                if (updateDownloadCancelled) {
+                    updateDownloadLabel = ""
+                } else {
+                    updateError = e.message?.ifBlank { "下载更新失败，请重试" } ?: "下载更新失败，请重试"
+                }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val apk = downloadedUpdateApk ?: return
+        val launched = runCatching { appUpdateEngine.launchApkInstaller(apk) }.getOrDefault(false)
+        if (!launched) {
+            showNotice("请先允许 WeftMate「安装未知应用」，返回后再点「立即安装」")
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDownloadCancelled = true
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateDownloadBusy = false
+        updateDownloadLabel = ""
+    }
+
+    fun dismissAppUpdateDialog() {
+        if (updateDownloadBusy) return
+        availableUpdate?.let { dismissedUpdateKey = "${it.versionCode}:${it.buildId}" }
+        showUpdateDialog = false
     }
 
     // ---- Model Management ----

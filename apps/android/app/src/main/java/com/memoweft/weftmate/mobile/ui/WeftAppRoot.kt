@@ -10,17 +10,30 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.memoweft.weftmate.mobile.core.AppTab
 import com.memoweft.weftmate.mobile.core.WeftAppState
@@ -154,6 +167,10 @@ fun WeftAppRoot(
                 )
             }
 
+            if (state.showUpdateDialog && state.availableUpdate != null) {
+                AppUpdateDialog(state = state)
+            }
+
             state.noticeMessage?.let { message ->
                 Box(
                     modifier = Modifier
@@ -166,4 +183,79 @@ fun WeftAppRoot(
             }
         }
     }
+}
+
+@Composable
+private fun AppUpdateDialog(state: WeftAppState) {
+    val manifest = state.availableUpdate ?: return
+    val scheme = MaterialTheme.colorScheme
+    val sizeLabel = if (manifest.sizeBytes > 0L) {
+        String.format(" · 约 %.1f MB", manifest.sizeBytes / (1024.0 * 1024.0))
+    } else {
+        ""
+    }
+    val readyToInstall = state.downloadedUpdateApk?.isFile == true
+
+    AlertDialog(
+        onDismissRequest = { state.dismissAppUpdateDialog() },
+        title = {
+            Text(
+                text = "发现新版本 v${manifest.versionName} (#${manifest.versionCode})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = manifest.notes.ifBlank { "包含最新界面优化与问题修复。" } + sizeLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                if (state.updateDownloadBusy) {
+                    LinearProgressIndicator(
+                        progress = { state.updateDownloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                    Text(
+                        text = state.updateDownloadLabel.ifBlank { "准备下载…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.secondary,
+                    )
+                }
+                if (state.updateError.isNotBlank()) {
+                    Text(
+                        text = state.updateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (state.updateDownloadBusy) {
+                OutlinedButton(onClick = { state.cancelAppUpdateDownload() }) {
+                    Text("取消下载")
+                }
+            } else if (readyToInstall) {
+                Button(onClick = { state.installDownloadedUpdate() }) {
+                    Text("立即安装")
+                }
+            } else {
+                Button(onClick = { state.startAppUpdateDownload() }) {
+                    Text(if (state.updateError.isNotBlank()) "重试下载" else "立即更新")
+                }
+            }
+        },
+        dismissButton = {
+            if (!state.updateDownloadBusy) {
+                TextButton(onClick = { state.dismissAppUpdateDialog() }) {
+                    Text("稍后再说")
+                }
+            }
+        },
+    )
 }
