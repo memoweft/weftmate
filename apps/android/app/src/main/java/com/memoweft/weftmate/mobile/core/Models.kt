@@ -62,6 +62,7 @@ data class ChatConversation(
     val updatedAt: String = "",
     val preview: String = "",
     val unread: Boolean = false,
+    val selectedModelProfileId: String = "",
 )
 
 @Immutable

@@ -11,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -76,6 +83,7 @@ import com.memoweft.weftmate.mobile.core.ChatTarget
 import com.memoweft.weftmate.mobile.core.HostProject
 import com.memoweft.weftmate.mobile.core.QuestionItem
 import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.VoiceBarZone
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import com.memoweft.weftmate.mobile.ui.components.WeftActionPill
 import com.memoweft.weftmate.mobile.ui.components.WeftMarkdown
@@ -1214,10 +1222,65 @@ private fun ChatComposerBar(
                     }
                 }
 
+                val haptic = LocalHapticFeedback.current
+                val density = LocalDensity.current
+                val dragThresholdPx = with(density) { 48.dp.toPx() }
+                val touchSlopPx = with(density) { 18.dp.toPx() }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 36.dp, max = 120.dp)
+                        .pointerInput(state.draft.isEmpty(), state.isRunning) {
+                            if (!state.draft.isEmpty() || state.isRunning) return@pointerInput
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val downPos = down.position
+                                var cancelledBeforeLongPress = false
+                                val liftedEarly = withTimeoutOrNull(320L) {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
+                                        if (!ch.pressed) {
+                                            return@withTimeoutOrNull true
+                                        }
+                                        val dist = (ch.position - downPos).getDistance()
+                                        if (dist > touchSlopPx) {
+                                            cancelledBeforeLongPress = true
+                                            return@withTimeoutOrNull true
+                                        }
+                                    }
+                                }
+                                if (liftedEarly != null || cancelledBeforeLongPress) {
+                                    return@awaitEachGesture
+                                }
+                                // Long-press activated -> morph into voice bar & track drag continuously
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                state.startVoiceBar()
+                                var currentZone = VoiceBarZone.Send
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    ch.consume()
+                                    if (!ch.pressed) {
+                                        state.finishVoiceBar()
+                                        break
+                                    }
+                                    val dx = ch.position.x - downPos.x
+                                    val dy = ch.position.y - downPos.y
+                                    val nextZone = when {
+                                        dy < -dragThresholdPx && dx < -dragThresholdPx * 0.55f -> VoiceBarZone.ToText
+                                        dy < -dragThresholdPx && dx > dragThresholdPx * 0.55f -> VoiceBarZone.Cancel
+                                        else -> VoiceBarZone.Send
+                                    }
+                                    if (nextZone != currentZone) {
+                                        currentZone = nextZone
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.updateVoiceBarZone(nextZone)
+                                    }
+                                }
+                            }
+                        }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -1226,7 +1289,7 @@ private fun ChatComposerBar(
                             text = if (state.approvalMode == ApprovalMode.Plan && isComputerChat) {
                                 "计划模式：描述目标，只分析规划不改文件…"
                             } else {
-                                "向 WeftMate 说说你的目标…"
+                                "向 WeftMate 说说你的目标…（长按说话）"
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -1378,13 +1441,22 @@ private fun ChatComposerBar(
                         }
                     }
 
-                    IconButton(onClick = onVoiceInput, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            painter = painterResource(R.drawable.wm_mic),
-                            contentDescription = "语音输入",
-                            modifier = Modifier.size(19.dp),
-                            tint = scheme.onSurfaceVariant,
-                        )
+                    Surface(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onVoiceInput),
+                        shape = CircleShape,
+                        color = scheme.secondaryContainer.copy(alpha = 0.75f),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.wm_mic),
+                                contentDescription = "实时语音通话",
+                                modifier = Modifier.size(18.dp),
+                                tint = scheme.secondary,
+                            )
+                        }
                     }
 
                     val activeAction = state.isRunning || canSend

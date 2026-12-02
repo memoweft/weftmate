@@ -34,6 +34,7 @@ data class HostChatMeta(
     val sessionId: String,
     val approvalMode: ApprovalMode,
     val lastOutcome: String = "",
+    val selectedModelProfileId: String = "",
 )
 
 data class HostChatEventsPage(
@@ -234,6 +235,8 @@ class HostEngine(
             projectName = projectName,
             updatedAt = row.cleanString("updatedAt").ifBlank { row.cleanString("lastActivityAt") },
             preview = preview,
+            selectedModelProfileId = row.cleanString("selectedModelProfileId")
+                .ifBlank { row.cleanString("modelProfileId") },
         )
     }
 
@@ -393,6 +396,8 @@ class HostEngine(
             sessionId = sessionId,
             approvalMode = ApprovalMode.fromKey(approval),
             lastOutcome = chat.cleanString("lastOutcome"),
+            selectedModelProfileId = chat.cleanString("selectedModelProfileId")
+                .ifBlank { chat.cleanString("modelProfileId") },
         )
     }
 
@@ -693,13 +698,22 @@ class HostEngine(
         }
     }
 
-    suspend fun selectHostModel(host: HostIdentity, option: ModelOption) = withContext(Dispatchers.IO) {
+    suspend fun selectHostModel(
+        host: HostIdentity,
+        option: ModelOption,
+        sessionId: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val sid = sessionId?.trim()?.takeIf { it.isNotBlank() }
         if (option.serviceId.startsWith("model-service-") && option.endpoint.isNotBlank()) {
+            val body = JSONObject().put("modelId", option.endpoint)
+            if (sid != null) {
+                body.put("sessionId", sid)
+            }
             api.business(
                 host,
                 "/personal/v1/model-services/${option.serviceId}/select",
                 "POST",
-                JSONObject().put("modelId", option.endpoint),
+                body,
             )
         } else {
             api.business(

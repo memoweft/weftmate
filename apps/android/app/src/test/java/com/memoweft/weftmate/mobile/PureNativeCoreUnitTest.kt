@@ -5,9 +5,12 @@ import com.memoweft.weftmate.mobile.core.ApprovalItem
 import com.memoweft.weftmate.mobile.core.ApprovalMode
 import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.cleanAsrOutput
+import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
 import com.memoweft.weftmate.mobile.core.formatDuration
 import com.memoweft.weftmate.mobile.core.friendlyError
 import com.memoweft.weftmate.mobile.core.parseHostApprovalRow
+import com.memoweft.weftmate.mobile.core.stripMarkdownForSpeech
 import com.memoweft.weftmate.mobile.ui.components.MarkdownBlock
 import com.memoweft.weftmate.mobile.ui.components.parseMarkdownBlocks
 import org.json.JSONArray
@@ -164,5 +167,18 @@ class PureNativeCoreUnitTest {
 
         assertTrue(friendlyError(ApiFailure(409, "PROJECT_NOT_SELECTED")).contains("项目目录"))
         assertEquals(false, friendlyError(IllegalArgumentException("Failed requirement.")).contains("https://"))
+    }
+
+    @Test
+    fun localVoiceHelpersCleanAsrAndSplitSpeakableSentences() {
+        assertEquals("今天天气不错。", cleanAsrOutput("<|zh|><|NEUTRAL|><|Speech|> 今天天气不错。"))
+        val clean = stripMarkdownForSpeech("**你好**，看这个 [链接](https://example.com) 和 `code`。")
+        assertEquals("你好，看这个 链接 和 code。", clean)
+        val (done, rest) = extractSpeakableSentences("第一句完成了。第二句还没", flush = false)
+        assertEquals(listOf("第一句完成了。"), done)
+        assertEquals("第二句还没", rest)
+        val (flushed, emptyRest) = extractSpeakableSentences(rest, flush = true)
+        assertEquals(listOf("第二句还没"), flushed)
+        assertEquals("", emptyRest)
     }
 }

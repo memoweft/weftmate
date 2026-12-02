@@ -3,12 +3,15 @@ package com.memoweft.weftmate.mobile.core
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.memoweft.weftmate.mobile.ActivityNotificationPolicy
+import com.memoweft.weftmate.mobile.ActivityNotifications
 import com.memoweft.weftmate.mobile.ApiFailure
 import com.memoweft.weftmate.mobile.AttachmentStore
 import com.memoweft.weftmate.mobile.ChatAttachment
@@ -17,6 +20,7 @@ import com.memoweft.weftmate.mobile.HostIdentity
 import com.memoweft.weftmate.mobile.LocalStore
 import com.memoweft.weftmate.mobile.ModelCancelled
 import com.memoweft.weftmate.mobile.ModelNotCompleted
+import com.memoweft.weftmate.mobile.NotificationWorker
 import com.memoweft.weftmate.mobile.PersonalApi
 import com.memoweft.weftmate.mobile.RunDiagnostics
 import com.memoweft.weftmate.mobile.SecureSettings
@@ -47,6 +51,7 @@ class WeftAppState(
     private val hostEngine = HostEngine(api, secrets)
     private val cloudAuthEngine = CloudAuthEngine(secrets, api)
     private val hostTimeline = HostTimelineBuffer()
+    private val localVoiceEngine = LocalVoiceEngine(context, scope)
 
     // Navigation & Theme
     var currentTab by mutableStateOf(AppTab.Chat)
@@ -63,6 +68,33 @@ class WeftAppState(
     var showAddServiceSheet by mutableStateOf(false)
     var noticeMessage by mutableStateOf<String?>(null)
         private set
+
+    // Local Voice Bar (Hold-to-Talk) & Full-Screen Voice Call
+    var voiceBarActive by mutableStateOf(false)
+        private set
+    var voiceBarZone by mutableStateOf(VoiceBarZone.Send)
+        private set
+    var voiceBarTranscript by mutableStateOf("")
+        private set
+    var voiceBarBusy by mutableStateOf(false)
+        private set
+    var voiceAmplitude by mutableFloatStateOf(0f)
+        private set
+
+    var voiceCallActive by mutableStateOf(false)
+        private set
+    var voiceCallPhase by mutableStateOf(VoiceCallPhase.Loading)
+        private set
+    var voiceCallMuted by mutableStateOf(false)
+        private set
+    var voiceCallUserSubtitle by mutableStateOf("")
+        private set
+    var voiceCallAiSubtitle by mutableStateOf("")
+        private set
+    var voiceSpeakerId by mutableStateOf(LOCAL_VOICE_SPEAKERS.first().id)
+        private set
+    val voiceSpeakerLabel: String
+        get() = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
 
     // Host Settings Sub-page States
     var settingsLoading by mutableStateOf(false)
@@ -172,7 +204,12 @@ class WeftAppState(
     private var activeHost: HostIdentity? = null
     private var phoneOwnerKey: String = ""
     private var hostPollJob: Job? = null
+    private var notificationPollJob: Job? = null
     private var sendJob: Job? = null
+    private var pendingNotificationIntent: Intent? = null
+    private var voiceReplyWatchJob: Job? = null
+    var onRequestNotificationPermission: (() -> Unit)? = null
+    var onRequestRecordAudioPermission: ((() -> Unit) -> Unit)? = null
     private var hostCursor = ""
     private var hostOlderCursor = ""
     private var hostLiveRevision = 0L
@@ -247,6 +284,9 @@ class WeftAppState(
 
     private suspend fun enterPhoneLocalMode() {
         hostPollJob?.cancel()
+        notificationPollJob?.cancel()
+        notificationPollJob = null
+        NotificationWorker.cancel(context)
         hostEngine.cancelPoll()
         activeHost = null
         chatTarget = ChatTarget.Phone
@@ -429,6 +469,11 @@ class WeftAppState(
                 timeline = emptyList()
             }
             refreshSecondaryTabs()
+            startNotificationSync(host)
+            pendingNotificationIntent?.let { pending ->
+                pendingNotificationIntent = null
+                handleNotificationIntent(pending)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFailure) {
@@ -483,9 +528,7 @@ class WeftAppState(
         } else {
             val host = activeHost ?: return
             chatTarget = ChatTarget.Computer
-            if (hostModels.isNotEmpty()) {
-                selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.first()
-            }
+            syncSelectedHostModelForProfile(conv.selectedModelProfileId)
             approvalMode = prefs.approvalMode(connection.ownerKey, conv.id)
             hostTimeline.reset()
             hostCursor = ""
@@ -579,8 +622,18 @@ class WeftAppState(
                 approvalMode = meta?.approvalMode ?: page.approvalMode
                 val resolvedSession = meta?.sessionId?.ifBlank { null }
                     ?: page.sessionId.ifBlank { conv.sessionId }
-                if (resolvedSession != conv.sessionId) {
-                    activeConversation = conv.copy(sessionId = resolvedSession)
+                val resolvedModelProfile = meta?.selectedModelProfileId?.ifBlank { null }
+                    ?: conv.selectedModelProfileId
+                if (resolvedSession != conv.sessionId || resolvedModelProfile != conv.selectedModelProfileId) {
+                    val updatedConv = conv.copy(
+                        sessionId = resolvedSession,
+                        selectedModelProfileId = resolvedModelProfile,
+                    )
+                    activeConversation = updatedConv
+                    conversations = conversations.map { if (it.id == conv.id) updatedConv else it }
+                }
+                if (resolvedModelProfile.isNotBlank()) {
+                    syncSelectedHostModelForProfile(resolvedModelProfile)
                 }
                 // Project events off the main thread and render immediately without waiting for approvals/questions
                 val initialProjected = withContext(Dispatchers.Default) {
@@ -1208,6 +1261,263 @@ class WeftAppState(
         draft = if (draft.isBlank()) clean else "$draft $clean"
     }
 
+    fun startVoiceBar() {
+        val launch = {
+            if (!voiceCallActive) {
+                voiceBarActive = true
+                voiceBarBusy = false
+                voiceBarZone = VoiceBarZone.Send
+                voiceBarTranscript = ""
+                voiceAmplitude = 0f
+                localVoiceEngine.startVoiceBarRecording(
+                    onAmplitude = { amp -> if (voiceBarActive) voiceAmplitude = amp },
+                    onPartialText = { txt -> if (voiceBarActive) voiceBarTranscript = txt },
+                    onError = { msg ->
+                        voiceBarActive = false
+                        voiceAmplitude = 0f
+                        showNotice(msg)
+                    },
+                )
+            }
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) {
+            requester(launch)
+        } else {
+            launch()
+        }
+    }
+
+    fun updateVoiceBarZone(zone: VoiceBarZone) {
+        if (voiceBarActive && voiceBarZone != zone) {
+            voiceBarZone = zone
+        }
+    }
+
+    fun finishVoiceBar() {
+        if (!voiceBarActive) return
+        val zone = voiceBarZone
+        if (zone == VoiceBarZone.Cancel) {
+            localVoiceEngine.cancelVoiceBarRecording()
+            voiceBarActive = false
+            voiceBarBusy = false
+            voiceBarTranscript = ""
+            voiceAmplitude = 0f
+            showNotice("已取消语音")
+            return
+        }
+        voiceBarBusy = true
+        scope.launch {
+            val finalText = runCatching { localVoiceEngine.finishVoiceBarRecording() }
+                .getOrDefault("")
+                .ifBlank { voiceBarTranscript.trim() }
+            voiceBarActive = false
+            voiceBarBusy = false
+            voiceBarTranscript = ""
+            voiceAmplitude = 0f
+            if (finalText.isBlank()) {
+                showNotice("没有识别到语音内容")
+                return@launch
+            }
+            if (zone == VoiceBarZone.ToText) {
+                appendVoiceTranscript(finalText)
+                showNotice("已转为文字，可继续编辑")
+            } else {
+                draft = finalText
+                sendDraft()
+            }
+        }
+    }
+
+    fun cancelVoiceBar() {
+        if (!voiceBarActive) return
+        localVoiceEngine.cancelVoiceBarRecording()
+        voiceBarActive = false
+        voiceBarBusy = false
+        voiceBarTranscript = ""
+        voiceAmplitude = 0f
+    }
+
+    fun startVoiceCall() {
+        val launch = {
+            if (!voiceCallActive) {
+                drawerOpen = false
+                voiceCallActive = true
+                voiceCallMuted = false
+                voiceCallPhase = VoiceCallPhase.Loading
+                voiceCallUserSubtitle = ""
+                voiceCallAiSubtitle = ""
+                voiceAmplitude = 0f
+                scope.launch {
+                    val ready = coroutineScope {
+                        val a = async { localVoiceEngine.ensureAsrReady() }
+                        val v = async { localVoiceEngine.ensureVadReady() }
+                        val t = async { localVoiceEngine.ensureTtsReady() }
+                        a.await() && v.await().also { t.await() }
+                    }
+                    if (!voiceCallActive) return@launch
+                    if (!ready) {
+                        voiceCallActive = false
+                        showNotice("离线语音模型未加载，请确认安装了完整语音包。")
+                        return@launch
+                    }
+                    voiceCallPhase = VoiceCallPhase.Listening
+                    localVoiceEngine.startVoiceCallListening(
+                        shouldListen = {
+                            voiceCallActive && !voiceCallMuted && voiceCallPhase == VoiceCallPhase.Listening
+                        },
+                        onAmplitude = { amp ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                voiceAmplitude = amp
+                            }
+                        },
+                        onLivePartial = { partial ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                voiceCallUserSubtitle = partial
+                            }
+                        },
+                        onUtteranceFinal = { text ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                submitVoiceCallUtterance(text)
+                            }
+                        },
+                        onError = { msg ->
+                            endVoiceCall()
+                            showNotice(msg)
+                        },
+                    )
+                }
+            }
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) {
+            requester(launch)
+        } else {
+            launch()
+        }
+    }
+
+    private fun submitVoiceCallUtterance(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank() || !voiceCallActive) return
+        voiceCallUserSubtitle = clean
+        voiceCallAiSubtitle = ""
+        voiceCallPhase = VoiceCallPhase.Thinking
+        voiceAmplitude = 0f
+        localVoiceEngine.stopSpeaking()
+
+        val prevAssistantId = timeline.lastOrNull { it is TimelineRow.AssistantMessage }?.id
+        val prevAssistantLen = (timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage)
+            ?.text?.length ?: 0
+
+        draft = clean
+        sendDraft()
+
+        voiceReplyWatchJob?.cancel()
+        val gen = localVoiceEngine.nextSpeakGeneration()
+        voiceReplyWatchJob = scope.launch {
+            var consumedChars = 0
+            var pendingBuffer = ""
+            var activeRowId: String? = null
+            var sawReplyStart = false
+            val startedAt = System.currentTimeMillis()
+
+            while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
+                    val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
+                    if (isNewReply) {
+                        if (activeRowId != lastAssistant.id) {
+                            activeRowId = lastAssistant.id
+                            consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
+                            pendingBuffer = ""
+                        }
+                        sawReplyStart = true
+                        val fullText = lastAssistant.text
+                        if (fullText.length > consumedChars) {
+                            val delta = fullText.substring(consumedChars)
+                            consumedChars = fullText.length
+                            pendingBuffer += delta
+                            voiceCallAiSubtitle = fullText.takeLast(160)
+                        }
+                        val (sentences, rest) = extractSpeakableSentences(pendingBuffer, flush = !isRunning && !lastAssistant.streaming)
+                        pendingBuffer = rest
+                        if (sentences.isNotEmpty()) {
+                            voiceCallPhase = VoiceCallPhase.Speaking
+                            for (sentence in sentences) {
+                                if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                                voiceCallAiSubtitle = sentence
+                                val ok = localVoiceEngine.speakSentence(
+                                    text = sentence,
+                                    speakerId = voiceSpeakerId,
+                                    generation = gen,
+                                    onAmplitude = { amp ->
+                                        if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
+                                            voiceAmplitude = amp
+                                        }
+                                    },
+                                )
+                                if (!ok) break
+                            }
+                        }
+                    }
+                }
+                val settled = !isRunning && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
+                if (settled && pendingBuffer.isBlank()) {
+                    break
+                }
+                delay(180L)
+            }
+            if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                voiceAmplitude = 0f
+                voiceCallPhase = if (voiceCallMuted) VoiceCallPhase.Muted else VoiceCallPhase.Listening
+            }
+        }
+    }
+
+    fun interruptVoiceCall() {
+        if (!voiceCallActive) return
+        voiceReplyWatchJob?.cancel()
+        voiceReplyWatchJob = null
+        localVoiceEngine.stopSpeaking()
+        if (isRunning) stopReply()
+        voiceAmplitude = 0f
+        voiceCallMuted = false
+        voiceCallPhase = VoiceCallPhase.Listening
+    }
+
+    fun toggleVoiceCallMute() {
+        if (!voiceCallActive) return
+        voiceCallMuted = !voiceCallMuted
+        if (voiceCallMuted) {
+            voiceAmplitude = 0f
+            if (voiceCallPhase == VoiceCallPhase.Listening) {
+                voiceCallPhase = VoiceCallPhase.Muted
+            }
+        } else {
+            if (voiceCallPhase == VoiceCallPhase.Muted) {
+                voiceCallPhase = VoiceCallPhase.Listening
+            }
+        }
+    }
+
+    fun cycleVoiceSpeaker() {
+        val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }
+        val next = LOCAL_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % LOCAL_VOICE_SPEAKERS.size]
+        voiceSpeakerId = next.id
+        showNotice("语音音色：${next.label}")
+    }
+
+    fun endVoiceCall() {
+        voiceReplyWatchJob?.cancel()
+        voiceReplyWatchJob = null
+        localVoiceEngine.stopVoiceCallListening()
+        localVoiceEngine.stopSpeaking()
+        voiceCallActive = false
+        voiceCallMuted = false
+        voiceAmplitude = 0f
+    }
+
     // ---- Model Management ----
 
     fun selectModel(option: ModelOption) {
@@ -1233,6 +1543,18 @@ class WeftAppState(
                 timeline = emptyList()
             }
         }
+        val targetSessionId = if (option.source == "host") {
+            activeConversation?.takeIf { !it.isPhone }?.sessionId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (option.source == "host") {
+            activeConversation?.takeIf { !it.isPhone }?.let { conv ->
+                val updated = conv.copy(selectedModelProfileId = option.id)
+                activeConversation = updated
+                conversations = conversations.map { if (it.id == conv.id) updated else it }
+            }
+        }
         val modeTag = if (option.source == "phone") "手机直连 · " else ""
         showNotice("已切换到 $modeTag${option.displayName}")
 
@@ -1243,7 +1565,7 @@ class WeftAppState(
                 refreshPhoneModels(phoneScope)
             } else {
                 val host = activeHost ?: return@launch
-                runCatching { hostEngine.selectHostModel(host, option) }
+                runCatching { hostEngine.selectHostModel(host, option, sessionId = targetSessionId) }
                     .onFailure { showNotice("电脑端模型切换未同步：${friendlyError(it)}") }
             }
         }
@@ -1945,11 +2267,102 @@ class WeftAppState(
         previewImageBytes = null
     }
 
+    private fun syncSelectedHostModelForProfile(profileId: String) {
+        if (hostModels.isEmpty()) return
+        val matched = profileId.takeIf { it.isNotBlank() }?.let { pid ->
+            hostModels.firstOrNull { it.id == pid }
+        }
+        val target = matched ?: hostModels.firstOrNull { it.selected } ?: hostModels.first()
+        selectedModel = target.copy(selected = true)
+        hostModels = hostModels.map { it.copy(selected = it.id == target.id) }
+    }
+
+    private fun startNotificationSync(host: HostIdentity) {
+        notificationPollJob?.cancel()
+        runCatching { NotificationWorker.schedule(context) }
+        val notifier = ActivityNotifications(context)
+        val stateJson = runCatching { notifier.state() }.getOrNull()
+        if (stateJson != null && stateJson.optBoolean("needsPermission", false) && !stateJson.optBoolean("permissionAsked", false)) {
+            notifier.markPermissionAsked()
+            onRequestNotificationPermission?.invoke()
+        }
+        notificationPollJob = scope.launch {
+            while (isActive) {
+                val needsPermission = withContext(Dispatchers.IO) {
+                    runCatching {
+                        notifier.poll(host, api) {
+                            activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                        }
+                    }.getOrDefault(false)
+                }
+                if (needsPermission && !notifier.state().optBoolean("permissionAsked", false)) {
+                    notifier.markPermissionAsked()
+                    onRequestNotificationPermission?.invoke()
+                }
+                delay(6_000L)
+            }
+        }
+    }
+
+    fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val activityId = intent.getStringExtra("activityId")?.takeIf { it.isNotBlank() } ?: return
+        val host = activeHost
+        if (host == null) {
+            pendingNotificationIntent = intent
+            return
+        }
+        val notifier = ActivityNotifications(context)
+        if (!notifier.validIntent(host, intent)) return
+        val outcome = intent.getStringExtra("notificationOutcome")?.takeIf { it.isNotBlank() }
+        scope.launch {
+            if (outcome in setOf("allowed-once", "rejected")) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        notifier.respond(host, activityId, outcome!!) {
+                            activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                        }
+                    }
+                    showNotice(if (outcome == "allowed-once") "已通过通知批准操作" else "已通过通知拒绝操作")
+                } catch (e: Exception) {
+                    showNotice("通知操作失败：${friendlyError(e)}")
+                }
+                return@launch
+            }
+            val row = withContext(Dispatchers.IO) {
+                runCatching {
+                    notifier.find(host, activityId, api) {
+                        activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                    }
+                }.getOrNull()
+            }
+            val source = row?.optJSONObject("source")
+            val chatId = source?.optString("chatId")?.takeUnless { it == "null" }?.trim().orEmpty()
+            val sessionId = source?.optString("sessionId")?.takeUnless { it == "null" }?.trim().orEmpty()
+            val targetConv = conversations.firstOrNull {
+                (chatId.isNotBlank() && it.id == chatId) || (sessionId.isNotBlank() && it.sessionId == sessionId)
+            }
+            if (targetConv != null) {
+                currentTab = AppTab.Chat
+                openConversation(targetConv)
+            } else if (sessionId.isNotBlank()) {
+                currentTab = AppTab.Chat
+                openWorkSessionById(sessionId)
+            } else {
+                currentTab = AppTab.Feed
+                refreshFeed(force = true)
+            }
+        }
+    }
+
     fun dispose() {
         hostPollJob?.cancel()
+        notificationPollJob?.cancel()
+        voiceReplyWatchJob?.cancel()
         sendJob?.cancel()
         hostEngine.cancelPoll()
         phoneEngine.stopActiveReply()
+        localVoiceEngine.dispose()
     }
 }
 

@@ -10,6 +10,11 @@ val qaProfile = providers.gradleProperty("weftmateQaProfile").orElse("false").ge
 require(!qaProfile || providers.gradleProperty("weftmateApplicationId").orNull in
     setOf("com.memoweft.weftmate.mobile.and4qa", "com.memoweft.weftmate.mobile.and12qa"))
 
+val voicePackDir = providers.gradleProperty("weftmateVoicePackDir").orNull?.let(::file)
+    ?: rootProject.projectDir.resolve("../../../../Runtime/android-voice-pack").takeIf { it.isDirectory }
+val sherpaOnnxAar = voicePackDir?.resolve("libs/sherpa-onnx-2.0.3.aar")?.takeIf { it.isFile }
+val voicePackAssets = voicePackDir?.resolve("assets")?.takeIf { it.isDirectory }
+
 android {
     namespace = "com.memoweft.weftmate.mobile"
     compileSdk = 35
@@ -24,7 +29,20 @@ android {
         versionName = "0.8.52"
         buildConfigField("String", "UPDATE_CHANNEL", "\"$updateChannel\"")
         buildConfigField("boolean", "NATIVE_UI", providers.gradleProperty("weftmateNativeUi").orElse("true").get())
+        buildConfigField("boolean", "LOCAL_VOICE_PACK_BUNDLED", (sherpaOnnxAar != null && voicePackAssets != null).toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (sherpaOnnxAar != null) {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+        }
+    }
+
+    if (voicePackAssets != null) {
+        sourceSets["main"].assets.srcDir(voicePackAssets)
+        androidResources {
+            noCompress += listOf("onnx", "bin", "fst", "utf8", "txt")
+        }
     }
 
     buildTypes {
@@ -52,6 +70,9 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.6")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.6")
     implementation("androidx.work:work-runtime:2.9.1")
+    if (sherpaOnnxAar != null) {
+        implementation(files(sherpaOnnxAar))
+    }
     testImplementation("org.json:json:20240303")
     implementation("org.bouncycastle:bcprov-jdk15to18:1.86")
     testImplementation("junit:junit:4.13.2")

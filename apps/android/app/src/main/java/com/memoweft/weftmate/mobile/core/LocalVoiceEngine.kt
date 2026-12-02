@@ -1,0 +1,652 @@
+package com.memoweft.weftmate.mobile.core
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.AssetManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.sqrt
+
+enum class VoiceBarZone {
+    Send,
+    ToText,
+    Cancel,
+}
+
+enum class VoiceCallPhase {
+    Loading,
+    Listening,
+    Thinking,
+    Speaking,
+    Muted,
+}
+
+data class VoiceSpeakerOption(
+    val id: Int,
+    val label: String,
+)
+
+val LOCAL_VOICE_SPEAKERS = listOf(
+    VoiceSpeakerOption(3, "温暖女声"),
+    VoiceSpeakerOption(10, "清亮女声"),
+    VoiceSpeakerOption(58, "沉稳男声"),
+    VoiceSpeakerOption(65, "阳光男声"),
+)
+
+/**
+ * Pure-native offline voice engine powered by sherpa-onnx (when bundled):
+ * - ASR: SenseVoiceSmall INT8 (ZH/EN/JA/KO/YUE + emotion + ITN)
+ * - VAD: Silero VAD (real-time end-of-speech for voice call mode)
+ * - TTS: Kokoro v1.1 Multi-Lang INT8 (natural Chinese & English neural speech)
+ *
+ * Uses reflection against com.k2fsa.sherpa.onnx.* so CI builds without the local
+ * binary model pack continue to compile and pass unit tests cleanly.
+ */
+class LocalVoiceEngine(
+    private val context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val asrLock = Any()
+    private val ttsLock = Any()
+    private val vadLock = Any()
+
+    @Volatile private var recognizerObj: Any? = null
+    @Volatile private var vadObj: Any? = null
+    @Volatile private var ttsObj: Any? = null
+    @Volatile private var ttsSampleRate: Int = 24_000
+
+    private val recordingFlag = AtomicBoolean(false)
+    private var captureJob: Job? = null
+    private var partialJob: Job? = null
+    private var currentPcmBuffer = ArrayList<Float>(16_000 * 15)
+    private val pcmLock = Any()
+
+    private val speakingFlag = AtomicBoolean(false)
+    private val speakGeneration = AtomicInteger(0)
+    private val activeTrack = AtomicReference<AudioTrack?>(null)
+
+    fun isBundledAvailable(): Boolean = runCatching {
+        Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
+        val asrFiles = context.assets.list("voice-models/asr").orEmpty()
+        asrFiles.contains("model.int8.onnx") && asrFiles.contains("tokens.txt")
+    }.getOrDefault(false)
+
+    fun isTtsAvailable(): Boolean = runCatching {
+        Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
+        val ttsFiles = context.assets.list("voice-models/tts").orEmpty()
+        ttsFiles.contains("model.int8.onnx") && ttsFiles.contains("voices.bin")
+    }.getOrDefault(false)
+
+    suspend fun ensureAsrReady(): Boolean = withContext(Dispatchers.IO) {
+        if (recognizerObj != null) return@withContext true
+        if (!isBundledAvailable()) return@withContext false
+        synchronized(asrLock) {
+            if (recognizerObj != null) return@withContext true
+            recognizerObj = createSenseVoiceRecognizer(context.assets)
+            recognizerObj != null
+        }
+    }
+
+    suspend fun ensureVadReady(): Boolean = withContext(Dispatchers.IO) {
+        if (vadObj != null) return@withContext true
+        if (!isBundledAvailable()) return@withContext false
+        synchronized(vadLock) {
+            if (vadObj != null) return@withContext true
+            vadObj = createSileroVad(context.assets)
+            vadObj != null
+        }
+    }
+
+    suspend fun ensureTtsReady(): Boolean = withContext(Dispatchers.IO) {
+        if (ttsObj != null) return@withContext true
+        if (!isTtsAvailable()) return@withContext false
+        synchronized(ttsLock) {
+            if (ttsObj != null) return@withContext true
+            val ttsDir = ensureTtsDataExtracted()
+            val created = createKokoroTts(context.assets, ttsDir)
+            if (created != null) {
+                ttsObj = created
+                ttsSampleRate = runCatching {
+                    created.javaClass.getMethod("sampleRate").invoke(created) as? Int ?: 24_000
+                }.getOrDefault(24_000)
+            }
+            ttsObj != null
+        }
+    }
+
+    // ---- Mode 1: Hold-to-Talk Gesture Voice Bar ----
+
+    @SuppressLint("MissingPermission")
+    fun startVoiceBarRecording(
+        onAmplitude: (Float) -> Unit,
+        onPartialText: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        stopCaptureInternal()
+        synchronized(pcmLock) { currentPcmBuffer.clear() }
+        recordingFlag.set(true)
+
+        captureJob = scope.launch(Dispatchers.IO) {
+            if (!ensureAsrReady()) {
+                recordingFlag.set(false)
+                withContext(Dispatchers.Main) {
+                    onError("离线语音模型未加载，请确认已安装完整语音包。")
+                }
+                return@launch
+            }
+            val sampleRate = 16_000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(sampleRate / 5)
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            }.getOrNull()
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder?.release()
+                recordingFlag.set(false)
+                withContext(Dispatchers.Main) { onError("无法打开麦克风，请检查录音权限。") }
+                return@launch
+            }
+
+            try {
+                recorder.startRecording()
+                val shortBuf = ShortArray(1024)
+                var lastPartialAt = System.currentTimeMillis()
+                var lastPartialSize = 0
+                while (isActive && recordingFlag.get()) {
+                    val read = recorder.read(shortBuf, 0, shortBuf.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        val chunk = FloatArray(read)
+                        for (i in 0 until read) {
+                            val v = shortBuf[i] / 32768f
+                            chunk[i] = v
+                            sumSq += (v * v).toDouble()
+                        }
+                        val rms = sqrt(sumSq / read).toFloat()
+                        val normalized = ((rms * 6.5f).coerceIn(0f, 1f))
+                        withContext(Dispatchers.Main) { onAmplitude(normalized) }
+
+                        val totalSamples: Int
+                        synchronized(pcmLock) {
+                            // Cap at 60 seconds
+                            if (currentPcmBuffer.size < sampleRate * 60) {
+                                for (i in 0 until read) currentPcmBuffer.add(chunk[i])
+                            }
+                            totalSamples = currentPcmBuffer.size
+                        }
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastPartialAt >= 680L && totalSamples - lastPartialSize >= 4_000) {
+                            lastPartialAt = now
+                            lastPartialSize = totalSamples
+                            val snapshot = synchronized(pcmLock) { currentPcmBuffer.toFloatArray() }
+                            val text = decodeSamples(snapshot)
+                            if (text.isNotBlank() && recordingFlag.get()) {
+                                withContext(Dispatchers.Main) { onPartialText(text) }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
+        }
+    }
+
+    suspend fun finishVoiceBarRecording(): String = withContext(Dispatchers.IO) {
+        recordingFlag.set(false)
+        captureJob?.join()
+        captureJob = null
+        val samples = synchronized(pcmLock) {
+            val arr = currentPcmBuffer.toFloatArray()
+            currentPcmBuffer.clear()
+            arr
+        }
+        if (samples.size < 2_400) return@withContext ""
+        decodeSamples(samples)
+    }
+
+    fun cancelVoiceBarRecording() {
+        stopCaptureInternal()
+        synchronized(pcmLock) { currentPcmBuffer.clear() }
+    }
+
+    // ---- Mode 2: Full-Screen Real-Time Local Voice Call (VAD + SenseVoice + Kokoro TTS) ----
+
+    @SuppressLint("MissingPermission")
+    fun startVoiceCallListening(
+        shouldListen: () -> Boolean,
+        onAmplitude: (Float) -> Unit,
+        onLivePartial: (String) -> Unit,
+        onUtteranceFinal: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        stopCaptureInternal()
+        recordingFlag.set(true)
+
+        captureJob = scope.launch(Dispatchers.IO) {
+            val asrOk = ensureAsrReady()
+            val vadOk = ensureVadReady()
+            if (!asrOk || !vadOk) {
+                recordingFlag.set(false)
+                withContext(Dispatchers.Main) {
+                    onError("本地语音模型尚未准备就绪。")
+                }
+                return@launch
+            }
+            val vad = vadObj ?: return@launch
+            val sampleRate = 16_000
+            val windowSize = 512
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(windowSize * 4)
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            }.getOrNull()
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder?.release()
+                recordingFlag.set(false)
+                withContext(Dispatchers.Main) { onError("无法打开麦克风，请检查录音权限。") }
+                return@launch
+            }
+
+            val acceptMethod = vad.javaClass.getMethod("acceptWaveform", FloatArray::class.java)
+            val emptyMethod = vad.javaClass.getMethod("empty")
+            val frontMethod = vad.javaClass.getMethod("front")
+            val popMethod = vad.javaClass.getMethod("pop")
+            val isSpeechMethod = vad.javaClass.getMethod("isSpeechDetected")
+            val resetMethod = vad.javaClass.getMethod("reset")
+            runCatching { resetMethod.invoke(vad) }
+
+            val activeSpeechBuf = ArrayList<Float>(16_000 * 10)
+            var lastPartialAt = 0L
+
+            try {
+                recorder.startRecording()
+                val shortBuf = ShortArray(windowSize)
+                while (isActive && recordingFlag.get()) {
+                    val read = recorder.read(shortBuf, 0, shortBuf.size)
+                    if (read <= 0) continue
+
+                    if (!shouldListen()) {
+                        if (activeSpeechBuf.isNotEmpty()) {
+                            activeSpeechBuf.clear()
+                            runCatching { resetMethod.invoke(vad) }
+                        }
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    val chunk = FloatArray(read)
+                    for (i in 0 until read) {
+                        val v = shortBuf[i] / 32768f
+                        chunk[i] = v
+                        sumSq += (v * v).toDouble()
+                    }
+                    val rms = sqrt(sumSq / read).toFloat()
+                    val normalized = (rms * 7f).coerceIn(0f, 1f)
+                    withContext(Dispatchers.Main) { onAmplitude(normalized) }
+
+                    acceptMethod.invoke(vad, chunk)
+                    val speechNow = (isSpeechMethod.invoke(vad) as? Boolean) == true
+                    if (speechNow) {
+                        if (activeSpeechBuf.size < sampleRate * 30) {
+                            for (i in 0 until read) activeSpeechBuf.add(chunk[i])
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastPartialAt >= 700L && activeSpeechBuf.size >= 6_400) {
+                            lastPartialAt = now
+                            val partial = decodeSamples(activeSpeechBuf.toFloatArray())
+                            if (partial.isNotBlank() && shouldListen()) {
+                                withContext(Dispatchers.Main) { onLivePartial(partial) }
+                            }
+                        }
+                    }
+
+                    while ((emptyMethod.invoke(vad) as? Boolean) == false) {
+                        val segment = frontMethod.invoke(vad)
+                        popMethod.invoke(vad)
+                        activeSpeechBuf.clear()
+                        val segSamples = segment.javaClass.getMethod("getSamples").invoke(segment) as? FloatArray
+                        if (segSamples != null && segSamples.size >= 3_200) {
+                            val text = decodeSamples(segSamples)
+                            if (text.isNotBlank()) {
+                                withContext(Dispatchers.Main) { onUtteranceFinal(text) }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
+        }
+    }
+
+    fun stopVoiceCallListening() {
+        stopCaptureInternal()
+    }
+
+    suspend fun speakSentence(
+        text: String,
+        speakerId: Int = 3,
+        speed: Float = 1.05f,
+        generation: Int = speakGeneration.get(),
+        onAmplitude: (Float) -> Unit = {},
+    ): Boolean = withContext(Dispatchers.IO) {
+        val clean = stripMarkdownForSpeech(text)
+        if (clean.isBlank()) return@withContext true
+        if (generation != speakGeneration.get()) return@withContext false
+        if (!ensureTtsReady()) return@withContext false
+        val tts = ttsObj ?: return@withContext false
+
+        speakingFlag.set(true)
+        val sr = ttsSampleRate
+        val minBuf = AudioTrack.getMinBufferSize(
+            sr,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_FLOAT,
+        ).coerceAtLeast(sr / 2)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setSampleRate(sr)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(minBuf * 4)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        activeTrack.set(track)
+        try {
+            track.play()
+            val callback: Function1<FloatArray, Int> = { samples ->
+                if (generation != speakGeneration.get() || !speakingFlag.get()) {
+                    0
+                } else {
+                    if (samples.isNotEmpty()) {
+                        var sumSq = 0.0
+                        val step = (samples.size / 64).coerceAtLeast(1)
+                        var count = 0
+                        var idx = 0
+                        while (idx < samples.size) {
+                            val s = samples[idx]
+                            sumSq += (s * s).toDouble()
+                            count++
+                            idx += step
+                        }
+                        val amp = (sqrt(sumSq / count.coerceAtLeast(1)).toFloat() * 4.5f).coerceIn(0.08f, 1f)
+                        scope.launch(Dispatchers.Main) { onAmplitude(amp) }
+                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                    }
+                    1
+                }
+            }
+            val method = tts.javaClass.getMethod(
+                "generateWithCallback",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Function1::class.java,
+            )
+            method.invoke(tts, clean, speakerId, speed, callback)
+            generation == speakGeneration.get()
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (activeTrack.compareAndSet(track, null)) {
+                runCatching { track.stop() }
+                runCatching { track.release() }
+            }
+            if (generation == speakGeneration.get()) {
+                speakingFlag.set(false)
+            }
+        }
+    }
+
+    fun nextSpeakGeneration(): Int = speakGeneration.incrementAndGet()
+    fun currentSpeakGeneration(): Int = speakGeneration.get()
+
+    fun stopSpeaking() {
+        speakGeneration.incrementAndGet()
+        speakingFlag.set(false)
+        val track = activeTrack.getAndSet(null)
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    fun isSpeaking(): Boolean = speakingFlag.get()
+
+    fun dispose() {
+        stopCaptureInternal()
+        stopSpeaking()
+        runCatching { recognizerObj?.javaClass?.getMethod("release")?.invoke(recognizerObj) }
+        runCatching { vadObj?.javaClass?.getMethod("release")?.invoke(vadObj) }
+        runCatching { ttsObj?.javaClass?.getMethod("release")?.invoke(ttsObj) }
+        recognizerObj = null
+        vadObj = null
+        ttsObj = null
+    }
+
+    private fun stopCaptureInternal() {
+        recordingFlag.set(false)
+        captureJob?.cancel()
+        captureJob = null
+        partialJob?.cancel()
+        partialJob = null
+    }
+
+    private fun decodeSamples(samples: FloatArray): String {
+        val recognizer = recognizerObj ?: return ""
+        return synchronized(asrLock) {
+            runCatching {
+                val stream = recognizer.javaClass.getMethod("createStream").invoke(recognizer)
+                try {
+                    stream.javaClass.getMethod(
+                        "acceptWaveform",
+                        FloatArray::class.java,
+                        Int::class.javaPrimitiveType,
+                    ).invoke(stream, samples, 16_000)
+                    recognizer.javaClass.getMethod("decode", stream.javaClass).invoke(recognizer, stream)
+                    val result = recognizer.javaClass.getMethod("getResult", stream.javaClass).invoke(recognizer, stream)
+                    val rawText = result.javaClass.getMethod("getText").invoke(result) as? String ?: ""
+                    cleanAsrOutput(rawText)
+                } finally {
+                    runCatching { stream.javaClass.getMethod("release").invoke(stream) }
+                }
+            }.getOrDefault("")
+        }
+    }
+
+    private fun createSenseVoiceRecognizer(assets: AssetManager): Any? = runCatching {
+        val senseCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig")
+        val senseCfg = senseCfgCls.getDeclaredConstructor().newInstance()
+        senseCfgCls.getMethod("setModel", String::class.java).invoke(senseCfg, "voice-models/asr/model.int8.onnx")
+        senseCfgCls.getMethod("setLanguage", String::class.java).invoke(senseCfg, "auto")
+        senseCfgCls.getMethod("setUseInverseTextNormalization", Boolean::class.javaPrimitiveType).invoke(senseCfg, true)
+
+        val modelCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineModelConfig")
+        val modelCfg = modelCfgCls.getDeclaredConstructor().newInstance()
+        modelCfgCls.getMethod("setSenseVoice", senseCfgCls).invoke(modelCfg, senseCfg)
+        modelCfgCls.getMethod("setTokens", String::class.java).invoke(modelCfg, "voice-models/asr/tokens.txt")
+        modelCfgCls.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(modelCfg, 4)
+        modelCfgCls.getMethod("setProvider", String::class.java).invoke(modelCfg, "cpu")
+        modelCfgCls.getMethod("setDebug", Boolean::class.javaPrimitiveType).invoke(modelCfg, false)
+
+        val recCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizerConfig")
+        val recCfg = recCfgCls.getDeclaredConstructor().newInstance()
+        recCfgCls.getMethod("setModelConfig", modelCfgCls).invoke(recCfg, modelCfg)
+
+        val recCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
+        recCls.getConstructor(AssetManager::class.java, recCfgCls).newInstance(assets, recCfg)
+    }.getOrNull()
+
+    private fun createSileroVad(assets: AssetManager): Any? = runCatching {
+        val sileroCls = Class.forName("com.k2fsa.sherpa.onnx.SileroVadModelConfig")
+        val silero = sileroCls.getDeclaredConstructor().newInstance()
+        sileroCls.getMethod("setModel", String::class.java).invoke(silero, "voice-models/vad/silero_vad.onnx")
+        sileroCls.getMethod("setThreshold", Float::class.javaPrimitiveType).invoke(silero, 0.45f)
+        sileroCls.getMethod("setMinSilenceDuration", Float::class.javaPrimitiveType).invoke(silero, 0.75f)
+        sileroCls.getMethod("setMinSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 0.25f)
+        sileroCls.getMethod("setWindowSize", Int::class.javaPrimitiveType).invoke(silero, 512)
+        sileroCls.getMethod("setMaxSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 30.0f)
+
+        val vadCfgCls = Class.forName("com.k2fsa.sherpa.onnx.VadModelConfig")
+        val vadCfg = vadCfgCls.getDeclaredConstructor().newInstance()
+        vadCfgCls.getMethod("setSileroVadModelConfig", sileroCls).invoke(vadCfg, silero)
+        vadCfgCls.getMethod("setSampleRate", Int::class.javaPrimitiveType).invoke(vadCfg, 16_000)
+        vadCfgCls.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(vadCfg, 2)
+        vadCfgCls.getMethod("setProvider", String::class.java).invoke(vadCfg, "cpu")
+        vadCfgCls.getMethod("setDebug", Boolean::class.javaPrimitiveType).invoke(vadCfg, false)
+
+        val vadCls = Class.forName("com.k2fsa.sherpa.onnx.Vad")
+        vadCls.getConstructor(AssetManager::class.java, vadCfgCls).newInstance(assets, vadCfg)
+    }.getOrNull()
+
+    private fun ensureTtsDataExtracted(): File {
+        val base = File(context.noBackupFilesDir, "voice-models/tts")
+        val marker = File(base, ".extracted-v1")
+        if (marker.isFile) return base
+        copyAssetSubtree("voice-models/tts/espeak-ng-data", File(base, "espeak-ng-data"))
+        copyAssetSubtree("voice-models/tts/dict", File(base, "dict"))
+        base.mkdirs()
+        marker.writeText("ok")
+        return base
+    }
+
+    private fun copyAssetSubtree(assetPath: String, dest: File) {
+        val children = context.assets.list(assetPath) ?: return
+        if (children.isEmpty()) {
+            dest.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+        } else {
+            dest.mkdirs()
+            for (child in children) {
+                copyAssetSubtree("$assetPath/$child", File(dest, child))
+            }
+        }
+    }
+
+    private fun createKokoroTts(assets: AssetManager, extractedDir: File): Any? = runCatching {
+        val kokoroCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig")
+        val kokoro = kokoroCls.getDeclaredConstructor().newInstance()
+        kokoroCls.getMethod("setModel", String::class.java).invoke(kokoro, "voice-models/tts/model.int8.onnx")
+        kokoroCls.getMethod("setVoices", String::class.java).invoke(kokoro, "voice-models/tts/voices.bin")
+        kokoroCls.getMethod("setTokens", String::class.java).invoke(kokoro, "voice-models/tts/tokens.txt")
+        kokoroCls.getMethod("setLexicon", String::class.java)
+            .invoke(kokoro, "voice-models/tts/lexicon-us-en.txt,voice-models/tts/lexicon-zh.txt")
+        kokoroCls.getMethod("setDataDir", String::class.java)
+            .invoke(kokoro, File(extractedDir, "espeak-ng-data").absolutePath)
+        kokoroCls.getMethod("setDictDir", String::class.java)
+            .invoke(kokoro, File(extractedDir, "dict").absolutePath)
+        kokoroCls.getMethod("setLengthScale", Float::class.javaPrimitiveType).invoke(kokoro, 1.0f)
+
+        val ttsModelCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsModelConfig")
+        val ttsModelCfg = ttsModelCfgCls.getDeclaredConstructor().newInstance()
+        ttsModelCfgCls.getMethod("setKokoro", kokoroCls).invoke(ttsModelCfg, kokoro)
+        ttsModelCfgCls.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(ttsModelCfg, 4)
+        ttsModelCfgCls.getMethod("setProvider", String::class.java).invoke(ttsModelCfg, "cpu")
+        ttsModelCfgCls.getMethod("setDebug", Boolean::class.javaPrimitiveType).invoke(ttsModelCfg, false)
+
+        val ttsCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsConfig")
+        val ttsCfg = ttsCfgCls.getDeclaredConstructor().newInstance()
+        ttsCfgCls.getMethod("setModel", ttsModelCfgCls).invoke(ttsCfg, ttsModelCfg)
+        ttsCfgCls.getMethod("setRuleFsts", String::class.java)
+            .invoke(ttsCfg, "voice-models/tts/phone-zh.fst,voice-models/tts/date-zh.fst,voice-models/tts/number-zh.fst")
+        ttsCfgCls.getMethod("setMaxNumSentences", Int::class.javaPrimitiveType).invoke(ttsCfg, 1)
+
+        val ttsCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
+        ttsCls.getConstructor(AssetManager::class.java, ttsCfgCls).newInstance(assets, ttsCfg)
+    }.getOrNull()
+}
+
+internal fun cleanAsrOutput(raw: String): String =
+    raw.replace(Regex("<\\|[^|>]+\\|>"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+internal fun stripMarkdownForSpeech(raw: String): String {
+    var text = raw
+    text = text.replace(Regex("```[\\s\\S]*?```"), " 代码块 ")
+    text = text.replace(Regex("`([^`]+)`"), "$1")
+    text = text.replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
+    text = text.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+    text = text.replace(Regex("https?://\\S+"), "")
+    text = text.replace(Regex("^\\s{0,3}#{1,6}\\s+", RegexOption.MULTILINE), "")
+    text = text.replace(Regex("^\\s*[-*+]\\s+", RegexOption.MULTILINE), "")
+    text = text.replace(Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$", RegexOption.MULTILINE), "")
+    text = text.replace("|", "，")
+    text = text.replace(Regex("[*_~>]+"), "")
+    text = text.replace(Regex("\\s+"), " ")
+    return text.trim()
+}
+
+internal fun extractSpeakableSentences(text: String, flush: Boolean): Pair<List<String>, String> {
+    if (text.isEmpty()) return emptyList<String>() to ""
+    val out = mutableListOf<String>()
+    var start = 0
+    val terminators = setOf('。', '！', '？', '!', '?', '\n', '；', ';')
+    for (i in text.indices) {
+        val ch = text[i]
+        if (ch in terminators) {
+            val piece = text.substring(start, i + 1).trim()
+            if (piece.length >= 2) {
+                out += piece
+            }
+            start = i + 1
+        }
+    }
+    val remaining = text.substring(start)
+    if (flush) {
+        val tail = remaining.trim()
+        if (tail.isNotEmpty()) out += tail
+        return out to ""
+    }
+    return out to remaining
+}

@@ -26,6 +26,8 @@ import com.memoweft.weftmate.mobile.core.AppTab
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import com.memoweft.weftmate.mobile.ui.chat.ChatDrawerSheet
 import com.memoweft.weftmate.mobile.ui.chat.ChatScreen
+import com.memoweft.weftmate.mobile.ui.chat.VoiceCallOverlay
+import com.memoweft.weftmate.mobile.ui.chat.VoiceGestureOverlay
 import com.memoweft.weftmate.mobile.ui.components.WeftNoticeToast
 import com.memoweft.weftmate.mobile.ui.settings.SettingsScreen
 import com.memoweft.weftmate.mobile.ui.sheets.AddModelServiceBottomSheet
@@ -57,8 +59,16 @@ fun WeftAppRoot(
     WeftTheme(dark = state.isDark, fontSize = state.fontSize) {
         val scheme = MaterialTheme.colorScheme
 
-        BackHandler(enabled = state.drawerOpen || state.settingsPage.isNotBlank() || state.currentTab != AppTab.Chat) {
+        BackHandler(
+            enabled = state.voiceCallActive ||
+                state.voiceBarActive ||
+                state.drawerOpen ||
+                state.settingsPage.isNotBlank() ||
+                state.currentTab != AppTab.Chat,
+        ) {
             when {
+                state.voiceCallActive -> state.endVoiceCall()
+                state.voiceBarActive -> state.cancelVoiceBar()
                 state.drawerOpen -> state.drawerOpen = false
                 state.settingsPage.isNotBlank() -> state.closeSettingsPage()
                 state.currentTab != AppTab.Chat -> state.currentTab = AppTab.Chat
@@ -68,42 +78,47 @@ fun WeftAppRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scheme.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
+                .background(scheme.background),
         ) {
-            AnimatedContent(
-                targetState = state.currentTab,
-                transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "page-switch",
-            ) { tab ->
-                when (tab) {
-                    AppTab.Chat -> ChatScreen(
-                        state = state,
-                        onPickAttachment = onPickAttachment,
-                        onVoiceInput = onVoiceInput,
-                    )
-                    AppTab.Feed -> FeedScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Goals -> GoalsScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Library -> LibraryScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Settings -> SettingsScreen(
-                        state = state,
-                        onShareDiagnostics = onShareDiagnostics,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                AnimatedContent(
+                    targetState = state.currentTab,
+                    transitionSpec = {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "page-switch",
+                ) { tab ->
+                    when (tab) {
+                        AppTab.Chat -> ChatScreen(
+                            state = state,
+                            onPickAttachment = onPickAttachment,
+                            onVoiceInput = onVoiceInput,
+                        )
+                        AppTab.Feed -> FeedScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Goals -> GoalsScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Library -> LibraryScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Settings -> SettingsScreen(
+                            state = state,
+                            onShareDiagnostics = onShareDiagnostics,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                    }
                 }
             }
 
@@ -127,10 +142,14 @@ fun WeftAppRoot(
                 ConnectComputerBottomSheet(state = state, onDismiss = { state.showConnectSheet = false })
             }
 
+            VoiceGestureOverlay(state = state)
+            VoiceCallOverlay(state = state)
+
             state.noticeMessage?.let { message ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .statusBarsPadding()
                         .padding(top = 12.dp),
                 ) {
                     WeftNoticeToast(message = message)
