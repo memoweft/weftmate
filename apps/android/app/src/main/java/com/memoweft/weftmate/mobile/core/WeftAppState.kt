@@ -1517,61 +1517,68 @@ class WeftAppState(
         voiceReplyWatchJob?.cancel()
         val gen = localVoiceEngine.nextSpeakGeneration()
         voiceReplyWatchJob = scope.launch {
-            var consumedChars = 0
-            var pendingBuffer = ""
-            var activeRowId: String? = null
-            var sawReplyStart = false
-            val startedAt = System.currentTimeMillis()
+            try {
+                var consumedChars = 0
+                var pendingBuffer = ""
+                var activeRowId: String? = null
+                var sawReplyStart = false
+                val startedAt = System.currentTimeMillis()
 
-            while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
-                val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
-                if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
-                    val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
-                    if (isNewReply) {
-                        if (activeRowId != lastAssistant.id) {
-                            activeRowId = lastAssistant.id
-                            consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
-                            pendingBuffer = ""
-                        }
-                        sawReplyStart = true
-                        val fullText = lastAssistant.text
-                        if (fullText.length > consumedChars) {
-                            val delta = fullText.substring(consumedChars)
-                            consumedChars = fullText.length
-                            pendingBuffer += delta
-                            voiceCallAiSubtitle = fullText.takeLast(160)
-                        }
-                        val (sentences, rest) = extractSpeakableSentences(pendingBuffer, flush = !isRunning && !lastAssistant.streaming)
-                        pendingBuffer = rest
-                        if (sentences.isNotEmpty()) {
-                            voiceCallPhase = VoiceCallPhase.Speaking
-                            for (sentence in sentences) {
-                                if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
-                                voiceCallAiSubtitle = sentence
-                                val ok = localVoiceEngine.speakSentence(
-                                    text = sentence,
-                                    speakerId = voiceSpeakerId,
-                                    generation = gen,
-                                    onAmplitude = { amp ->
-                                        if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
-                                            voiceAmplitude = amp
-                                        }
-                                    },
-                                )
-                                if (!ok) break
+                while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                    val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                    if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
+                        val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
+                        if (isNewReply) {
+                            if (activeRowId != lastAssistant.id) {
+                                activeRowId = lastAssistant.id
+                                consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
+                                pendingBuffer = ""
+                            }
+                            sawReplyStart = true
+                            val fullText = lastAssistant.text
+                            if (fullText.length > consumedChars) {
+                                val delta = fullText.substring(consumedChars)
+                                consumedChars = fullText.length
+                                pendingBuffer += delta
+                                voiceCallAiSubtitle = fullText.takeLast(160)
+                            }
+                            val (sentences, rest) = extractSpeakableSentences(pendingBuffer, flush = !isRunning && !lastAssistant.streaming)
+                            pendingBuffer = rest
+                            if (sentences.isNotEmpty()) {
+                                voiceCallPhase = VoiceCallPhase.Speaking
+                                for (sentence in sentences) {
+                                    if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                                    voiceCallAiSubtitle = sentence
+                                    val ok = localVoiceEngine.speakSentence(
+                                        text = sentence,
+                                        speakerId = voiceSpeakerId,
+                                        generation = gen,
+                                        onAmplitude = { amp ->
+                                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
+                                                voiceAmplitude = amp
+                                            }
+                                        },
+                                    )
+                                    if (!ok) break
+                                }
                             }
                         }
                     }
+                    val settled = !isRunning && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
+                    if (settled && pendingBuffer.isBlank()) {
+                        break
+                    }
+                    delay(180L)
                 }
-                val settled = !isRunning && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
-                if (settled && pendingBuffer.isBlank()) {
-                    break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showNotice("语音播报遇到问题：${friendlyError(t)}")
+            } finally {
+                if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                    voiceAmplitude = 0f
+                    voiceCallPhase = if (voiceCallMuted) VoiceCallPhase.Muted else VoiceCallPhase.Listening
                 }
-                delay(180L)
-            }
-            if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
-                voiceAmplitude = 0f
-                voiceCallPhase = if (voiceCallMuted) VoiceCallPhase.Muted else VoiceCallPhase.Listening
             }
         }
     }

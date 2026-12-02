@@ -70,6 +70,7 @@ class LocalVoiceEngine(
 ) {
     private val asrLock = Any()
     private val ttsLock = Any()
+    private val ttsSynthLock = Any()
     private val vadLock = Any()
 
     @Volatile private var recognizerObj: Any? = null
@@ -563,71 +564,102 @@ class LocalVoiceEngine(
         val tts = ttsObj ?: return@withContext false
 
         speakingFlag.set(true)
-        val sr = ttsSampleRate
-        val minBuf = AudioTrack.getMinBufferSize(
-            sr,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT,
-        ).coerceAtLeast(sr / 2)
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(sr)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(minBuf * 4)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        activeTrack.set(track)
+        var track: AudioTrack? = null
         try {
-            track.play()
-            val callback: Function1<FloatArray, Int> = { samples ->
-                if (generation != speakGeneration.get() || !speakingFlag.get()) {
-                    0
-                } else {
-                    if (samples.isNotEmpty()) {
-                        var sumSq = 0.0
-                        val step = (samples.size / 64).coerceAtLeast(1)
-                        var count = 0
-                        var idx = 0
-                        while (idx < samples.size) {
-                            val s = samples[idx]
-                            sumSq += (s * s).toDouble()
-                            count++
-                            idx += step
-                        }
-                        val amp = (sqrt(sumSq / count.coerceAtLeast(1)).toFloat() * 4.5f).coerceIn(0.08f, 1f)
-                        scope.launch(Dispatchers.Main) { onAmplitude(amp) }
-                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                    }
-                    1
-                }
+            // Use synchronous generate() instead of JNI generateWithCallback() to avoid native callback crashes
+            val generated = synchronized(ttsSynthLock) {
+                if (generation != speakGeneration.get() || !speakingFlag.get()) return@synchronized null
+                val genMethod = tts.javaClass.getMethod(
+                    "generate",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                )
+                genMethod.invoke(tts, clean, speakerId, speed)
+            } ?: return@withContext false
+
+            if (generation != speakGeneration.get() || !speakingFlag.get()) {
+                return@withContext false
             }
-            val method = tts.javaClass.getMethod(
-                "generateWithCallback",
-                String::class.java,
-                Int::class.javaPrimitiveType,
-                Float::class.javaPrimitiveType,
-                Function1::class.java,
+
+            val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
+            val sampleRate = (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
+                ?.takeIf { it in 8_000..48_000 } ?: ttsSampleRate
+            if (samples == null || samples.isEmpty()) {
+                return@withContext true
+            }
+
+            // Convert Float PCM -> universally supported PCM 16-bit (avoids OEM ENCODING_PCM_FLOAT HAL failures)
+            val pcm16 = floatToPcm16(samples)
+            val minBufBytes = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
             )
-            method.invoke(tts, clean, speakerId, speed, callback)
+            if (minBufBytes <= 0) {
+                return@withContext false
+            }
+            val bufferBytes = maxOf(minBufBytes * 2, sampleRate / 5 * 2)
+            val createdTrack = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            if (createdTrack.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { createdTrack.release() }
+                return@withContext false
+            }
+            track = createdTrack
+            activeTrack.set(createdTrack)
+            createdTrack.play()
+
+            // Stream in ~40ms chunks for responsive interrupt and live waveform animation
+            val chunkShorts = (sampleRate / 25).coerceAtLeast(512)
+            var offset = 0
+            while (offset < pcm16.size && generation == speakGeneration.get() && speakingFlag.get()) {
+                val count = minOf(chunkShorts, pcm16.size - offset)
+                var sumSq = 0.0
+                val step = (count / 32).coerceAtLeast(1)
+                var n = 0
+                var i = 0
+                while (i < count) {
+                    val v = pcm16[offset + i] / 32768.0
+                    sumSq += v * v
+                    n++
+                    i += step
+                }
+                val amp = (sqrt(sumSq / n.coerceAtLeast(1)).toFloat() * 4.5f).coerceIn(0.08f, 1f)
+                scope.launch(Dispatchers.Main) { onAmplitude(amp) }
+
+                val written = createdTrack.write(pcm16, offset, count, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
+                offset += written
+            }
             generation == speakGeneration.get()
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            runCatching { com.memoweft.weftmate.mobile.RunDiagnostics.failed("voice.tts.failure", "local-voice", t) }
             false
         } finally {
-            if (activeTrack.compareAndSet(track, null)) {
-                runCatching { track.stop() }
-                runCatching { track.release() }
+            val t = track
+            if (t != null) {
+                activeTrack.compareAndSet(t, null)
+                runCatching { t.pause() }
+                runCatching { t.flush() }
+                runCatching { t.stop() }
+                runCatching { t.release() }
             }
             if (generation == speakGeneration.get()) {
                 speakingFlag.set(false)
@@ -795,6 +827,15 @@ class LocalVoiceEngine(
         val ttsCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
         ttsCls.getConstructor(AssetManager::class.java, ttsCfgCls).newInstance(assets, ttsCfg)
     }.getOrNull()
+}
+
+internal fun floatToPcm16(samples: FloatArray): ShortArray {
+    val out = ShortArray(samples.size)
+    for (i in samples.indices) {
+        val clamped = samples[i].coerceIn(-1.0f, 1.0f)
+        out[i] = (clamped * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+    }
+    return out
 }
 
 internal fun cleanAsrOutput(raw: String): String =

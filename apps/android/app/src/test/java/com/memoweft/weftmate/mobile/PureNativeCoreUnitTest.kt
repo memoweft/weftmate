@@ -7,6 +7,7 @@ import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.cleanAsrOutput
 import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
+import com.memoweft.weftmate.mobile.core.floatToPcm16
 import com.memoweft.weftmate.mobile.core.formatDuration
 import com.memoweft.weftmate.mobile.core.friendlyError
 import com.memoweft.weftmate.mobile.core.parseHostApprovalRow
@@ -180,5 +181,11 @@ class PureNativeCoreUnitTest {
         val (flushed, emptyRest) = extractSpeakableSentences(rest, flush = true)
         assertEquals(listOf("第二句还没"), flushed)
         assertEquals("", emptyRest)
+        val pcm = floatToPcm16(floatArrayOf(-2.0f, -1.0f, 0.0f, 1.0f, 2.0f))
+        assertEquals((-32767).toShort(), pcm[0])
+        assertEquals((-32767).toShort(), pcm[1])
+        assertEquals(0.toShort(), pcm[2])
+        assertEquals(32767.toShort(), pcm[3])
+        assertEquals(32767.toShort(), pcm[4])
     }
 }
