@@ -14,11 +14,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
+
+const val DEFAULT_VOICE_PACK_URL =
+    "https://github.com/memoweft/weftmate/releases/download/android-preview-0.8.52/weftmate-voice-pack-v1.zip"
 
 enum class VoiceBarZone {
     Send,
@@ -77,25 +86,198 @@ class LocalVoiceEngine(
     private val speakingFlag = AtomicBoolean(false)
     private val speakGeneration = AtomicInteger(0)
     private val activeTrack = AtomicReference<AudioTrack?>(null)
+    private val downloadCancelled = AtomicBoolean(false)
 
-    fun isBundledAvailable(): Boolean = runCatching {
+    private val localModelRoot: File
+        get() = File(context.noBackupFilesDir, "voice-models")
+
+    private val downloadMarker: File
+        get() = File(localModelRoot, ".pack-ready-v1")
+
+    fun isEngineAvailable(): Boolean = runCatching {
         Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
+        true
+    }.getOrDefault(false)
+
+    private fun hasDownloadedAsr(): Boolean {
+        val asr = File(localModelRoot, "asr")
+        return File(asr, "model.int8.onnx").isFile && File(asr, "tokens.txt").isFile
+    }
+
+    private fun hasDownloadedVad(): Boolean =
+        File(localModelRoot, "vad/silero_vad.onnx").isFile
+
+    private fun hasDownloadedTts(): Boolean {
+        val tts = File(localModelRoot, "tts")
+        return File(tts, "model.int8.onnx").isFile && File(tts, "voices.bin").isFile
+    }
+
+    private fun hasBundledAsr(): Boolean = runCatching {
         val asrFiles = context.assets.list("voice-models/asr").orEmpty()
         asrFiles.contains("model.int8.onnx") && asrFiles.contains("tokens.txt")
     }.getOrDefault(false)
 
-    fun isTtsAvailable(): Boolean = runCatching {
-        Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
+    private fun hasBundledTts(): Boolean = runCatching {
         val ttsFiles = context.assets.list("voice-models/tts").orEmpty()
         ttsFiles.contains("model.int8.onnx") && ttsFiles.contains("voices.bin")
     }.getOrDefault(false)
+
+    fun isBundledAvailable(): Boolean = isEngineAvailable() && (hasDownloadedAsr() || hasBundledAsr())
+
+    fun isTtsAvailable(): Boolean = isEngineAvailable() && (hasDownloadedTts() || hasBundledTts())
+
+    fun isVoicePackReady(): Boolean = isEngineAvailable() && (
+        (hasDownloadedAsr() && hasDownloadedVad()) || hasBundledAsr()
+    )
+
+    fun installedPackBytes(): Long {
+        if (!localModelRoot.isDirectory) return 0L
+        return localModelRoot.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    suspend fun downloadVoicePack(
+        url: String = DEFAULT_VOICE_PACK_URL,
+        onProgress: (Float, String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        downloadCancelled.set(false)
+        val stagingZip = File(context.noBackupFilesDir, "voice-pack-download.zip.part")
+        stagingZip.parentFile?.mkdirs()
+        if (stagingZip.exists()) stagingZip.delete()
+
+        var conn: HttpURLConnection? = null
+        try {
+            var currentUrl = url
+            var redirects = 0
+            while (true) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "WeftMate-Android")
+                }
+                val code = c.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank() || redirects++ >= 6) {
+                        throw IllegalStateException("下载重定向失败")
+                    }
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    c.disconnect()
+                    throw IllegalStateException("服务器返回 HTTP $code")
+                }
+                conn = c
+                break
+            }
+
+            val totalBytes = conn!!.contentLengthLong
+            var downloaded = 0L
+            var lastReportAt = 0L
+            conn.inputStream.use { input ->
+                FileOutputStream(stagingZip).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (downloadCancelled.get()) {
+                            throw java.util.concurrent.CancellationException("已取消下载")
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        downloaded += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportAt >= 200L) {
+                            lastReportAt = now
+                            val frac = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.92f) else 0f
+                            val mbDone = downloaded / (1024f * 1024f)
+                            val mbTotal = if (totalBytes > 0L) totalBytes / (1024f * 1024f) else 292f
+                            val text = String.format("正在下载 %.1f / %.1f MB…", mbDone, mbTotal)
+                            withContext(Dispatchers.Main) { onProgress(frac, text) }
+                        }
+                    }
+                }
+            }
+
+            withContext(Dispatchers.Main) { onProgress(0.94f, "下载完成，正在解压模型文件…") }
+            val extractParent = context.noBackupFilesDir
+            val canonicalParent = extractParent.canonicalFile
+            ZipInputStream(BufferedInputStream(FileInputStream(stagingZip))).use { zis ->
+                val buf = ByteArray(64 * 1024)
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (downloadCancelled.get()) {
+                        throw java.util.concurrent.CancellationException("已取消下载")
+                    }
+                    val outFile = File(extractParent, entry.name)
+                    val canonicalOut = outFile.canonicalFile
+                    if (!canonicalOut.path.startsWith(canonicalParent.path + File.separator)) {
+                        throw SecurityException("Invalid zip entry path")
+                    }
+                    if (entry.isDirectory) {
+                        canonicalOut.mkdirs()
+                    } else {
+                        canonicalOut.parentFile?.mkdirs()
+                        FileOutputStream(canonicalOut).use { fos ->
+                            var read = zis.read(buf)
+                            while (read > 0) {
+                                fos.write(buf, 0, read)
+                                read = zis.read(buf)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            if (!hasDownloadedAsr() || !hasDownloadedVad()) {
+                throw IllegalStateException("语音包校验失败，文件不完整")
+            }
+            downloadMarker.parentFile?.mkdirs()
+            downloadMarker.writeText("ok")
+            withContext(Dispatchers.Main) { onProgress(1f, "离线语音模型已就绪") }
+        } finally {
+            conn?.disconnect()
+            if (stagingZip.exists()) stagingZip.delete()
+        }
+    }
+
+    fun cancelDownload() {
+        downloadCancelled.set(true)
+    }
+
+    fun deleteDownloadedModels() {
+        stopCaptureInternal()
+        stopSpeaking()
+        synchronized(asrLock) {
+            runCatching { recognizerObj?.javaClass?.getMethod("release")?.invoke(recognizerObj) }
+            recognizerObj = null
+        }
+        synchronized(vadLock) {
+            runCatching { vadObj?.javaClass?.getMethod("release")?.invoke(vadObj) }
+            vadObj = null
+        }
+        synchronized(ttsLock) {
+            runCatching { ttsObj?.javaClass?.getMethod("release")?.invoke(ttsObj) }
+            ttsObj = null
+        }
+        if (localModelRoot.exists()) {
+            localModelRoot.deleteRecursively()
+        }
+    }
 
     suspend fun ensureAsrReady(): Boolean = withContext(Dispatchers.IO) {
         if (recognizerObj != null) return@withContext true
         if (!isBundledAvailable()) return@withContext false
         synchronized(asrLock) {
             if (recognizerObj != null) return@withContext true
-            recognizerObj = createSenseVoiceRecognizer(context.assets)
+            recognizerObj = if (hasDownloadedAsr()) {
+                createSenseVoiceRecognizer(null, File(localModelRoot, "asr").absolutePath)
+            } else {
+                createSenseVoiceRecognizer(context.assets, "voice-models/asr")
+            }
             recognizerObj != null
         }
     }
@@ -105,7 +287,11 @@ class LocalVoiceEngine(
         if (!isBundledAvailable()) return@withContext false
         synchronized(vadLock) {
             if (vadObj != null) return@withContext true
-            vadObj = createSileroVad(context.assets)
+            vadObj = if (hasDownloadedVad()) {
+                createSileroVad(null, File(localModelRoot, "vad/silero_vad.onnx").absolutePath)
+            } else {
+                createSileroVad(context.assets, "voice-models/vad/silero_vad.onnx")
+            }
             vadObj != null
         }
     }
@@ -115,8 +301,13 @@ class LocalVoiceEngine(
         if (!isTtsAvailable()) return@withContext false
         synchronized(ttsLock) {
             if (ttsObj != null) return@withContext true
-            val ttsDir = ensureTtsDataExtracted()
-            val created = createKokoroTts(context.assets, ttsDir)
+            val created = if (hasDownloadedTts()) {
+                val ttsDir = File(localModelRoot, "tts")
+                createKokoroTts(null, ttsDir.absolutePath, ttsDir)
+            } else {
+                val ttsDir = ensureTtsDataExtracted()
+                createKokoroTts(context.assets, "voice-models/tts", ttsDir)
+            }
             if (created != null) {
                 ttsObj = created
                 ttsSampleRate = runCatching {
@@ -502,17 +693,17 @@ class LocalVoiceEngine(
         }
     }
 
-    private fun createSenseVoiceRecognizer(assets: AssetManager): Any? = runCatching {
+    private fun createSenseVoiceRecognizer(assets: AssetManager?, baseDir: String): Any? = runCatching {
         val senseCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig")
         val senseCfg = senseCfgCls.getDeclaredConstructor().newInstance()
-        senseCfgCls.getMethod("setModel", String::class.java).invoke(senseCfg, "voice-models/asr/model.int8.onnx")
+        senseCfgCls.getMethod("setModel", String::class.java).invoke(senseCfg, "$baseDir/model.int8.onnx")
         senseCfgCls.getMethod("setLanguage", String::class.java).invoke(senseCfg, "auto")
         senseCfgCls.getMethod("setUseInverseTextNormalization", Boolean::class.javaPrimitiveType).invoke(senseCfg, true)
 
         val modelCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineModelConfig")
         val modelCfg = modelCfgCls.getDeclaredConstructor().newInstance()
         modelCfgCls.getMethod("setSenseVoice", senseCfgCls).invoke(modelCfg, senseCfg)
-        modelCfgCls.getMethod("setTokens", String::class.java).invoke(modelCfg, "voice-models/asr/tokens.txt")
+        modelCfgCls.getMethod("setTokens", String::class.java).invoke(modelCfg, "$baseDir/tokens.txt")
         modelCfgCls.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(modelCfg, 4)
         modelCfgCls.getMethod("setProvider", String::class.java).invoke(modelCfg, "cpu")
         modelCfgCls.getMethod("setDebug", Boolean::class.javaPrimitiveType).invoke(modelCfg, false)
@@ -525,10 +716,10 @@ class LocalVoiceEngine(
         recCls.getConstructor(AssetManager::class.java, recCfgCls).newInstance(assets, recCfg)
     }.getOrNull()
 
-    private fun createSileroVad(assets: AssetManager): Any? = runCatching {
+    private fun createSileroVad(assets: AssetManager?, modelPath: String): Any? = runCatching {
         val sileroCls = Class.forName("com.k2fsa.sherpa.onnx.SileroVadModelConfig")
         val silero = sileroCls.getDeclaredConstructor().newInstance()
-        sileroCls.getMethod("setModel", String::class.java).invoke(silero, "voice-models/vad/silero_vad.onnx")
+        sileroCls.getMethod("setModel", String::class.java).invoke(silero, modelPath)
         sileroCls.getMethod("setThreshold", Float::class.javaPrimitiveType).invoke(silero, 0.45f)
         sileroCls.getMethod("setMinSilenceDuration", Float::class.javaPrimitiveType).invoke(silero, 0.75f)
         sileroCls.getMethod("setMinSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 0.25f)
@@ -573,14 +764,14 @@ class LocalVoiceEngine(
         }
     }
 
-    private fun createKokoroTts(assets: AssetManager, extractedDir: File): Any? = runCatching {
+    private fun createKokoroTts(assets: AssetManager?, baseDir: String, extractedDir: File): Any? = runCatching {
         val kokoroCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig")
         val kokoro = kokoroCls.getDeclaredConstructor().newInstance()
-        kokoroCls.getMethod("setModel", String::class.java).invoke(kokoro, "voice-models/tts/model.int8.onnx")
-        kokoroCls.getMethod("setVoices", String::class.java).invoke(kokoro, "voice-models/tts/voices.bin")
-        kokoroCls.getMethod("setTokens", String::class.java).invoke(kokoro, "voice-models/tts/tokens.txt")
+        kokoroCls.getMethod("setModel", String::class.java).invoke(kokoro, "$baseDir/model.int8.onnx")
+        kokoroCls.getMethod("setVoices", String::class.java).invoke(kokoro, "$baseDir/voices.bin")
+        kokoroCls.getMethod("setTokens", String::class.java).invoke(kokoro, "$baseDir/tokens.txt")
         kokoroCls.getMethod("setLexicon", String::class.java)
-            .invoke(kokoro, "voice-models/tts/lexicon-us-en.txt,voice-models/tts/lexicon-zh.txt")
+            .invoke(kokoro, "$baseDir/lexicon-us-en.txt,$baseDir/lexicon-zh.txt")
         kokoroCls.getMethod("setDataDir", String::class.java)
             .invoke(kokoro, File(extractedDir, "espeak-ng-data").absolutePath)
         kokoroCls.getMethod("setDictDir", String::class.java)
@@ -598,7 +789,7 @@ class LocalVoiceEngine(
         val ttsCfg = ttsCfgCls.getDeclaredConstructor().newInstance()
         ttsCfgCls.getMethod("setModel", ttsModelCfgCls).invoke(ttsCfg, ttsModelCfg)
         ttsCfgCls.getMethod("setRuleFsts", String::class.java)
-            .invoke(ttsCfg, "voice-models/tts/phone-zh.fst,voice-models/tts/date-zh.fst,voice-models/tts/number-zh.fst")
+            .invoke(ttsCfg, "$baseDir/phone-zh.fst,$baseDir/date-zh.fst,$baseDir/number-zh.fst")
         ttsCfgCls.getMethod("setMaxNumSentences", Int::class.javaPrimitiveType).invoke(ttsCfg, 1)
 
         val ttsCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")

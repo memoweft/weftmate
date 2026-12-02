@@ -96,6 +96,22 @@ class WeftAppState(
     val voiceSpeakerLabel: String
         get() = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
 
+    var voicePackInstalled by mutableStateOf(false)
+        private set
+    var voicePackSizeText by mutableStateOf("")
+        private set
+    var showVoiceDownloadDialog by mutableStateOf(false)
+    var voiceDownloadBusy by mutableStateOf(false)
+        private set
+    var voiceDownloadProgress by mutableFloatStateOf(0f)
+        private set
+    var voiceDownloadLabel by mutableStateOf("")
+        private set
+    var voiceDownloadError by mutableStateOf("")
+        private set
+    private var voiceDownloadJob: Job? = null
+    private var pendingVoiceModeAfterDownload: String? = null
+
     // Host Settings Sub-page States
     var settingsLoading by mutableStateOf(false)
         private set
@@ -253,6 +269,7 @@ class WeftAppState(
 
     fun bootstrap() {
         scope.launch {
+            refreshVoicePackStatus()
             val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
             cloudSession = cloudAuthEngine.savedCloudSession()
             if (cloudSession != null) {
@@ -1261,7 +1278,85 @@ class WeftAppState(
         draft = if (draft.isBlank()) clean else "$draft $clean"
     }
 
+    fun refreshVoicePackStatus() {
+        scope.launch {
+            val (ready, bytes) = withContext(Dispatchers.IO) {
+                localVoiceEngine.isVoicePackReady() to localVoiceEngine.installedPackBytes()
+            }
+            voicePackInstalled = ready
+            voicePackSizeText = if (bytes > 0L) {
+                String.format("%.0f MB", bytes / (1024f * 1024f))
+            } else if (ready) {
+                "已内置"
+            } else {
+                ""
+            }
+        }
+    }
+
+    fun startVoicePackDownload() {
+        if (voiceDownloadBusy) return
+        if (!localVoiceEngine.isEngineAvailable()) {
+            voiceDownloadError = "当前安装包未包含 sherpa-onnx 离线语音引擎。"
+            return
+        }
+        voiceDownloadBusy = true
+        voiceDownloadError = ""
+        voiceDownloadProgress = 0f
+        voiceDownloadLabel = "正在连接下载服务器…"
+        voiceDownloadJob = scope.launch {
+            try {
+                localVoiceEngine.downloadVoicePack { frac, label ->
+                    voiceDownloadProgress = frac
+                    voiceDownloadLabel = label
+                }
+                voiceDownloadBusy = false
+                refreshVoicePackStatus()
+                voicePackInstalled = true
+                showVoiceDownloadDialog = false
+                showNotice("离线语音模型已下载并就绪")
+                val pending = pendingVoiceModeAfterDownload
+                pendingVoiceModeAfterDownload = null
+                if (pending == "call") {
+                    startVoiceCall()
+                }
+            } catch (e: CancellationException) {
+                voiceDownloadBusy = false
+                voiceDownloadLabel = ""
+                voiceDownloadProgress = 0f
+                showNotice("已取消下载")
+            } catch (e: Exception) {
+                voiceDownloadBusy = false
+                voiceDownloadError = "下载失败：${friendlyError(e)}"
+            }
+        }
+    }
+
+    fun cancelVoicePackDownload() {
+        localVoiceEngine.cancelDownload()
+        voiceDownloadJob?.cancel()
+        voiceDownloadJob = null
+        voiceDownloadBusy = false
+        voiceDownloadProgress = 0f
+        voiceDownloadLabel = ""
+    }
+
+    fun deleteLocalVoicePack() {
+        if (voiceDownloadBusy) return
+        scope.launch {
+            withContext(Dispatchers.IO) { localVoiceEngine.deleteDownloadedModels() }
+            refreshVoicePackStatus()
+            showNotice("已清理本地语音模型缓存")
+        }
+    }
+
     fun startVoiceBar() {
+        if (!voicePackInstalled && !localVoiceEngine.isVoicePackReady()) {
+            pendingVoiceModeAfterDownload = "bar"
+            voiceDownloadError = ""
+            showVoiceDownloadDialog = true
+            return
+        }
         val launch = {
             if (!voiceCallActive) {
                 voiceBarActive = true
@@ -1339,6 +1434,12 @@ class WeftAppState(
     }
 
     fun startVoiceCall() {
+        if (!voicePackInstalled && !localVoiceEngine.isVoicePackReady()) {
+            pendingVoiceModeAfterDownload = "call"
+            voiceDownloadError = ""
+            showVoiceDownloadDialog = true
+            return
+        }
         val launch = {
             if (!voiceCallActive) {
                 drawerOpen = false

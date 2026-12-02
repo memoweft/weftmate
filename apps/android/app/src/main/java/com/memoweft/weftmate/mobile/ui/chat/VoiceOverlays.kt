@@ -35,11 +35,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -653,6 +658,81 @@ fun VoiceCallOverlay(
             }
         }
     }
+}
+
+@Composable
+fun VoiceModelDownloadDialog(
+    state: WeftAppState,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = { if (!state.voiceDownloadBusy) onDismiss() },
+        title = {
+            Text(
+                text = if (state.voicePackInstalled) "本地离线语音模型" else "下载本地离线语音模型",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (state.voicePackInstalled) {
+                        "已安装 SenseVoice（识别 + 情绪）+ Silero VAD + Kokoro 中文神经人声（占用 ${state.voicePackSizeText.ifBlank { "约 400 MB" }}），断网离线可用。"
+                    } else {
+                        "包含 SenseVoice 语音识别、Silero 停顿检测与 Kokoro 中文自然人声（下载包约 292 MB），装完后长按语音条和全屏语音通话全部离线秒开，不依赖 Google 服务。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                if (state.voiceDownloadBusy) {
+                    LinearProgressIndicator(
+                        progress = { state.voiceDownloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                    Text(
+                        text = state.voiceDownloadLabel.ifBlank { "准备下载…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.secondary,
+                    )
+                }
+                if (state.voiceDownloadError.isNotBlank()) {
+                    Text(
+                        text = state.voiceDownloadError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (state.voiceDownloadBusy) {
+                OutlinedButton(onClick = { state.cancelVoicePackDownload() }) {
+                    Text("取消下载")
+                }
+            } else if (state.voicePackInstalled) {
+                OutlinedButton(onClick = {
+                    state.deleteLocalVoicePack()
+                    onDismiss()
+                }) {
+                    Text("清理模型缓存", color = scheme.error)
+                }
+            } else {
+                Button(onClick = { state.startVoicePackDownload() }) {
+                    Text(if (state.voiceDownloadError.isNotBlank()) "重试下载" else "立即下载")
+                }
+            }
+        },
+        dismissButton = {
+            if (!state.voiceDownloadBusy) {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
 }
 
 @Composable

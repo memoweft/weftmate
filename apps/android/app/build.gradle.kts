@@ -13,12 +13,21 @@ require(!qaProfile || providers.gradleProperty("weftmateApplicationId").orNull i
 val voicePackDir = providers.gradleProperty("weftmateVoicePackDir").orNull?.let(::file)
     ?: rootProject.projectDir.resolve("../../../../Runtime/android-voice-pack").takeIf { it.isDirectory }
 val sherpaOnnxAar = voicePackDir?.resolve("libs/sherpa-onnx-2.0.3.aar")?.takeIf { it.isFile }
-val voicePackAssets = voicePackDir?.resolve("assets")?.takeIf { it.isDirectory }
+val bundleVoiceAssets = providers.gradleProperty("weftmateBundleVoiceAssets").orElse("false").get().toBooleanStrict()
+val voicePackAssets = if (bundleVoiceAssets) voicePackDir?.resolve("assets")?.takeIf { it.isDirectory } else null
 
 android {
     namespace = "com.memoweft.weftmate.mobile"
     compileSdk = 35
     buildFeatures { buildConfig = true; compose = true }
+
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
 
     defaultConfig {
         applicationId = providers.gradleProperty("weftmateApplicationId")
@@ -29,7 +38,7 @@ android {
         versionName = "0.8.52"
         buildConfigField("String", "UPDATE_CHANNEL", "\"$updateChannel\"")
         buildConfigField("boolean", "NATIVE_UI", providers.gradleProperty("weftmateNativeUi").orElse("true").get())
-        buildConfigField("boolean", "LOCAL_VOICE_PACK_BUNDLED", (sherpaOnnxAar != null && voicePackAssets != null).toString())
+        buildConfigField("boolean", "LOCAL_VOICE_ENGINE_AVAILABLE", (sherpaOnnxAar != null).toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (sherpaOnnxAar != null) {
             ndk {

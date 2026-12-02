@@ -28,6 +28,7 @@ import com.memoweft.weftmate.mobile.ui.chat.ChatDrawerSheet
 import com.memoweft.weftmate.mobile.ui.chat.ChatScreen
 import com.memoweft.weftmate.mobile.ui.chat.VoiceCallOverlay
 import com.memoweft.weftmate.mobile.ui.chat.VoiceGestureOverlay
+import com.memoweft.weftmate.mobile.ui.chat.VoiceModelDownloadDialog
 import com.memoweft.weftmate.mobile.ui.components.WeftNoticeToast
 import com.memoweft.weftmate.mobile.ui.settings.SettingsScreen
 import com.memoweft.weftmate.mobile.ui.sheets.AddModelServiceBottomSheet
@@ -144,6 +145,13 @@ fun WeftAppRoot(
 
             VoiceGestureOverlay(state = state)
             VoiceCallOverlay(state = state)
+
+            if (state.showVoiceDownloadDialog) {
+                VoiceModelDownloadDialog(
+                    state = state,
+                    onDismiss = { state.showVoiceDownloadDialog = false },
+                )
+            }
 
             state.noticeMessage?.let { message ->
                 Box(
