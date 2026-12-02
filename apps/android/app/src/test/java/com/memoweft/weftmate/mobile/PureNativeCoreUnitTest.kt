@@ -7,6 +7,7 @@ import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.formatDuration
 import com.memoweft.weftmate.mobile.core.friendlyError
+import com.memoweft.weftmate.mobile.core.parseHostApprovalRow
 import com.memoweft.weftmate.mobile.ui.components.MarkdownBlock
 import com.memoweft.weftmate.mobile.ui.components.parseMarkdownBlocks
 import org.json.JSONArray
@@ -130,5 +131,38 @@ class PureNativeCoreUnitTest {
         assertEquals("interrupted", group.state)
         assertEquals("cancelled", group.steps[0].state)
         assertTrue(rows[1] is TimelineRow.StatusNote)
+    }
+
+    @Test
+    fun workSwitchApprovalParsingAndErrorsAreClean() {
+        val workSwitchJson = JSONObject()
+            .put("approvalId", "00000000-0000-4000-8000-0000000000aa")
+            .put("sessionId", "session-chat-1")
+            .put("toolName", "pwsh")
+            .put("intent", "work-switch")
+            .put("reason", "[weftmate:work-switch] 需要在电脑上打开应用")
+            .put("status", "pending")
+            .put("riskCategories", JSONArray().put("shell"))
+        val parsed = parseHostApprovalRow(workSwitchJson, "session-chat-1")
+        assertTrue(parsed.isWorkSwitch)
+        assertEquals("切换到电脑工作模式", parsed.title)
+        assertEquals("需要在电脑上打开应用", parsed.detail)
+        assertEquals(false, parsed.canConversationCategory)
+
+        val body = nativeApprovalBody("req-1", "allowed-once", "once", "project-desktop")
+        assertEquals("project-desktop", body.getString("workProjectId"))
+
+        val normalJson = JSONObject()
+            .put("approvalId", "00000000-0000-4000-8000-0000000000bb")
+            .put("sessionId", "session-work-1")
+            .put("toolName", "pwsh")
+            .put("status", "pending")
+            .put("riskCategories", JSONArray().put("shell"))
+        val normal = parseHostApprovalRow(normalJson, "session-work-1")
+        assertEquals(false, normal.isWorkSwitch)
+        assertEquals(true, normal.canConversationCategory)
+
+        assertTrue(friendlyError(ApiFailure(409, "PROJECT_NOT_SELECTED")).contains("项目目录"))
+        assertEquals(false, friendlyError(IllegalArgumentException("Failed requirement.")).contains("https://"))
     }
 }

@@ -612,7 +612,9 @@ class WeftAppState(
             } catch (e: Exception) {
                 if (!isActive || activeConversation?.id != conv.id) return@launch
                 chatError = friendlyError(e)
-                connection = connection.copy(isOnline = false)
+                if (e !is IllegalArgumentException) {
+                    connection = connection.copy(isOnline = false)
+                }
                 return@launch
             } finally {
                 isLoadingChat = false
@@ -1056,14 +1058,84 @@ class WeftAppState(
         setHostApprovalMode(next)
     }
 
-    fun decideApproval(item: ApprovalItem, allow: Boolean, scopeValue: String? = null) {
+    fun decideApproval(
+        item: ApprovalItem,
+        allow: Boolean,
+        scopeValue: String? = null,
+        workProjectId: String? = null,
+    ) {
         val host = activeHost ?: return
         scope.launch {
             try {
-                hostEngine.decideApproval(host, item.sessionId, item.id, allow, scopeValue)
+                val effectiveProjectId = if (item.isWorkSwitch && allow) {
+                    workProjectId?.takeIf { it.isNotBlank() }
+                        ?: activeConversation?.projectId?.takeIf { it.isNotBlank() }
+                        ?: projects.firstOrNull { !it.revoked }?.id
+                } else {
+                    null
+                }
+                if (item.isWorkSwitch && allow && effectiveProjectId.isNullOrBlank()) {
+                    showNotice("请先在电脑端添加一个项目目录，再切换到工作模式。")
+                    return@launch
+                }
+                val effectiveScope = if (item.isWorkSwitch) {
+                    if (allow) "once" else null
+                } else {
+                    scopeValue
+                }
+                val receipt = hostEngine.decideApproval(
+                    host = host,
+                    sessionId = item.sessionId,
+                    approvalId = item.id,
+                    allow = allow,
+                    scope = effectiveScope,
+                    workProjectId = effectiveProjectId,
+                )
+                val workSessionId = receipt.optJSONObject("approval")
+                    ?.optString("workSessionId")
+                    ?.takeUnless { it == "null" }
+                    ?.trim()
+                    .orEmpty()
+                if (item.isWorkSwitch && allow && workSessionId.isNotBlank()) {
+                    val chosenProject = projects.firstOrNull { it.id == effectiveProjectId }
+                    showNotice("已切换到工作模式，正在打开工作对话…")
+                    openWorkSessionById(workSessionId, fallbackProject = chosenProject)
+                    return@launch
+                }
                 showNotice(if (allow) "已批准操作" else "已拒绝操作")
+                val conv = activeConversation
+                if (conv != null && !conv.isPhone && item.sessionId.isNotBlank()) {
+                    val refreshed = runCatching { hostEngine.loadApprovals(host, item.sessionId) }.getOrNull()
+                    if (refreshed != null) {
+                        cachedApprovals = refreshed
+                        val projected = withContext(Dispatchers.Default) {
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = isRunning)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(projected))
+                    }
+                }
             } catch (e: Exception) {
                 showNotice("操作确认失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun openWorkSessionById(sessionId: String, fallbackProject: HostProject? = null) {
+        val host = activeHost ?: return
+        val sid = sessionId.trim()
+        if (sid.isBlank()) return
+        scope.launch {
+            try {
+                val conv = hostEngine.resolveConversationForSession(
+                    host = host,
+                    sessionId = sid,
+                    fallbackTitle = fallbackProject?.name ?: "工作对话",
+                    fallbackProject = fallbackProject,
+                )
+                conversations = listOf(conv) + conversations.filterNot { it.id == conv.id || it.sessionId == sid }
+                openConversation(conv)
+            } catch (e: Exception) {
+                showNotice("打开工作对话失败：${friendlyError(e)}")
             }
         }
     }
@@ -1435,7 +1507,12 @@ class WeftAppState(
                 showNotice("手机模型服务已保存")
                 onSuccess()
             } catch (e: Exception) {
-                onError(friendlyError(e))
+                val msg = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "输入格式有误，请检查服务地址（支持 https:// 或局域网 http://192.168.x.x/.../v1，以 /v1 结尾）和必填项。"
+                } else {
+                    friendlyError(e)
+                }
+                onError(msg)
             } finally {
                 modelBusy = false
             }
@@ -1647,7 +1724,11 @@ class WeftAppState(
                 refreshHostSession(identity)
                 showNotice("已连接到电脑")
             } catch (e: Exception) {
-                authError = friendlyError(e)
+                authError = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "电脑地址格式有误，请以 https:// 开头（调试时支持 http://127.0.0.1）。"
+                } else {
+                    friendlyError(e)
+                }
             } finally {
                 authBusy = false
             }
@@ -1680,7 +1761,11 @@ class WeftAppState(
                 refreshHostSession(identity)
                 showNotice("注册并连接成功")
             } catch (e: Exception) {
-                authError = friendlyError(e)
+                authError = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "电脑地址格式有误，请以 https:// 开头（调试时支持 http://127.0.0.1）。"
+                } else {
+                    friendlyError(e)
+                }
             } finally {
                 authBusy = false
             }
@@ -1872,6 +1957,11 @@ fun friendlyError(error: Throwable): String {
     if (error is ApiFailure) {
         return when (error.safeCode) {
             "MODEL_NOT_CONFIGURED" -> "还没有配置可用模型，请先添加 API 服务或连接电脑。"
+            "MODEL_UNAVAILABLE" -> "当前选中的电脑模型不可用，请切换其他模型后再试。"
+            "PROJECT_NOT_SELECTED" -> "请先选择一个电脑项目目录后再继续。"
+            "SESSION_CREATE_TIMEOUT" -> "电脑创建工作对话超时，请确认电脑端在线后重试。"
+            "APPROVAL_NOT_PENDING" -> "这条确认请求已失效或已处理。"
+            "INVALID_REQUEST" -> "请求参数不被电脑端接受，请刷新后重试。"
             "MODEL_UPSTREAM_ERROR" -> "模型服务返回错误（HTTP ${error.status}），请检查 API Key 或模型名称。"
             "MODEL_EMPTY_REPLY" -> "模型没有返回内容，请重试。"
             "MODEL_IMAGE_UNSUPPORTED" -> "当前模型不支持图片附件，请更换支持视觉的模型。"
@@ -1897,7 +1987,7 @@ fun friendlyError(error: Throwable): String {
         }
     }
     if (error is IllegalArgumentException) {
-        return "输入格式有误，请检查服务地址（需以 https:// 开头，调试时支持 http://127.0.0.1）和必填项。"
+        return "请求参数有误，请刷新对话或重试。"
     }
     val raw = error.message?.trim().orEmpty()
     val lower = raw.lowercase()

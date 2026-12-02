@@ -73,6 +73,7 @@ import com.memoweft.weftmate.mobile.R
 import com.memoweft.weftmate.mobile.core.ApprovalItem
 import com.memoweft.weftmate.mobile.core.ApprovalMode
 import com.memoweft.weftmate.mobile.core.ChatTarget
+import com.memoweft.weftmate.mobile.core.HostProject
 import com.memoweft.weftmate.mobile.core.QuestionItem
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.WeftAppState
@@ -196,7 +197,12 @@ fun ChatScreen(
                                 )
                                 is TimelineRow.ApprovalCard -> ApprovalActionCard(
                                     item = row.approval,
-                                    onDecide = { allow, scope -> state.decideApproval(row.approval, allow, scope) },
+                                    projects = state.projects,
+                                    activeProjectId = state.activeConversation?.projectId.orEmpty(),
+                                    onDecide = { allow, scope, workProjectId ->
+                                        state.decideApproval(row.approval, allow, scope, workProjectId)
+                                    },
+                                    onOpenWorkSession = { sid -> state.openWorkSessionById(sid) },
                                 )
                                 is TimelineRow.QuestionCard -> QuestionActionCard(
                                     item = row.question,
@@ -916,12 +922,25 @@ private fun ProgressGroupCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalActionCard(
     item: ApprovalItem,
-    onDecide: (Boolean, String?) -> Unit,
+    projects: List<HostProject>,
+    activeProjectId: String,
+    onDecide: (Boolean, String?, String?) -> Unit,
+    onOpenWorkSession: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val availableProjects = remember(projects) { projects.filter { !it.revoked && it.id.isNotBlank() } }
+    var selectedProjectId by remember(item.id, availableProjects, activeProjectId) {
+        mutableStateOf(
+            item.workProjectId.takeIf { id -> availableProjects.any { it.id == id } }
+                ?: activeProjectId.takeIf { id -> availableProjects.any { it.id == id } }
+                ?: availableProjects.firstOrNull()?.id.orEmpty(),
+        )
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -931,7 +950,7 @@ private fun ApprovalActionCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    painter = painterResource(R.drawable.wm_shield),
+                    painter = painterResource(if (item.isWorkSwitch) R.drawable.wm_folder else R.drawable.wm_shield),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = scheme.secondary,
@@ -954,27 +973,99 @@ private fun ApprovalActionCard(
                 )
             }
             if (item.status == "pending") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onDecide(true, "once") }, shape = RoundedCornerShape(10.dp)) {
-                        Text("允许一次")
+                if (item.isWorkSwitch) {
+                    if (availableProjects.isNotEmpty()) {
+                        Text(
+                            text = "选择电脑工作目录：",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            availableProjects.forEach { proj ->
+                                val selected = proj.id == selectedProjectId
+                                WeftActionPill(
+                                    label = proj.name,
+                                    iconRes = R.drawable.wm_folder,
+                                    selected = selected,
+                                    onClick = { selectedProjectId = proj.id },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "电脑端还没有添加项目目录，请先在电脑端添加后再切换。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error,
+                        )
                     }
-                    OutlinedButton(onClick = { onDecide(true, "conversation-category") }, shape = RoundedCornerShape(10.dp)) {
-                        Text("本对话同类放行")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onDecide(true, "once", selectedProjectId) },
+                            enabled = selectedProjectId.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("切换并继续")
+                        }
+                        OutlinedButton(
+                            onClick = { onDecide(false, null, null) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("留在对话")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { onDecide(false, null) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("拒绝")
+                        Button(onClick = { onDecide(true, "once", null) }, shape = RoundedCornerShape(10.dp)) {
+                            Text("允许一次")
+                        }
+                        if (item.canConversationCategory) {
+                            OutlinedButton(
+                                onClick = { onDecide(true, "conversation-category", null) },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("本对话同类放行")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onDecide(false, null, null) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                        ) {
+                            Text("拒绝")
+                        }
                     }
                 }
             } else {
-                Text(
-                    text = if (item.outcome == "rejected") "已拒绝" else "已处理，等待电脑确认",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = when {
+                            item.outcome == "rejected" -> if (item.isWorkSwitch) "已留在对话" else "已拒绝"
+                            item.status == "unavailable" -> "该确认已失效"
+                            item.isWorkSwitch -> "已切换到工作模式"
+                            else -> "已处理，等待电脑确认"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    if (item.isWorkSwitch && item.outcome != "rejected" && item.workSessionId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenWorkSession(item.workSessionId) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("打开工作对话", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
             }
         }
     }

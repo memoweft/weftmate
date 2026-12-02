@@ -82,7 +82,17 @@ data class ApprovalItem(
     val category: String = "",
     val status: String = "pending", // pending, answered, resolved, unavailable
     val outcome: String = "",
-)
+    val toolName: String = "",
+    val intent: String = "",
+    val reason: String = "",
+    val workProjectId: String = "",
+    val workSessionId: String = "",
+    val canConversationCategory: Boolean = false,
+    val canAlwaysAllow: Boolean = false,
+) {
+    val isWorkSwitch: Boolean
+        get() = intent == "work-switch" || reason.startsWith("[weftmate:work-switch]")
+}
 
 @Immutable
 data class QuestionOption(
@@ -191,6 +201,7 @@ data class HostProject(
     val id: String,
     val name: String,
     val rootPath: String = "",
+    val revoked: Boolean = false,
 )
 
 @Immutable
