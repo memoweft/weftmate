@@ -428,8 +428,8 @@ fun VoiceCallOverlay(
     val hangupColor = if (dark) Color(0xFFE5484D) else Color(0xFFDC3B3E)
     val hangupLabelColor = if (dark) Color(0xFFFCA5A5) else Color(0xFFDC3B3E)
     val themeIconRotation by animateFloatAsState(
-        targetValue = if (dark) 0f else 180f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (dark) 0f else 360f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
         label = "vc-theme-rotate",
     )
     val muteSlashProgress by animateFloatAsState(
@@ -471,11 +471,24 @@ fun VoiceCallOverlay(
                     Brush.verticalGradient(
                         colors = listOf(bgTop, bgMid, bgBottom),
                     ),
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                ),
         ) {
-            // Top bar: model + quick Dark/Light toggle + unified voice capsule
+            // Full-screen seamless Weft Silk Ribbons layer (zero rectangular clipping edges!)
+            WeftSilkRibbonCanvas(
+                phase = phase,
+                amplitude = smoothAmp,
+                dark = dark,
+                interruptTick = state.voiceInterruptTick,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                // Top bar: model + quick Dark/Light toggle + unified voice capsule
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -582,7 +595,7 @@ fun VoiceCallOverlay(
                 }
             }
 
-            // Center Stage: Full-bleed Weft Silk Ribbons + Editorial Live Captions
+            // Center Stage: Invisible tap zone over full-screen ribbons + Editorial Live Captions
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -593,7 +606,7 @@ fun VoiceCallOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(240.dp)
+                        .height(210.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -606,14 +619,6 @@ fun VoiceCallOverlay(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    WeftSilkRibbonCanvas(
-                        phase = phase,
-                        amplitude = smoothAmp,
-                        dark = dark,
-                        interruptTick = state.voiceInterruptTick,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
                     if (phase == VoiceCallPhase.Loading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(28.dp),
@@ -876,6 +881,7 @@ fun VoiceCallOverlay(
                     )
                 }
             }
+            }
         }
 
         if (showVoiceSheet) {
@@ -1080,18 +1086,24 @@ private fun WeftSilkRibbonCanvas(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
-        val midY = h * 0.5f
+        val midY = h * 0.47f
         val reveal = enterReveal.value.coerceIn(0.05f, 1f)
         val flash = interruptFlash.value
 
-        // Soft horizontal atmospheric aura behind the ribbons (never a hard circle)
-        drawRect(
+        // Full-screen seamless atmospheric aura behind the ribbons (smooth 3-stop radial fade, zero box edges)
+        val auraAlpha = (glowColor.alpha * reveal).coerceIn(0f, 1f)
+        val auraRadius = w * 0.68f * (0.82f + 0.18f * reveal)
+        drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(glowColor.copy(alpha = (glowColor.alpha * reveal).coerceIn(0f, 1f)), Color.Transparent),
+                0.0f to glowColor.copy(alpha = auraAlpha),
+                0.42f to glowColor.copy(alpha = auraAlpha * 0.42f),
+                0.78f to glowColor.copy(alpha = auraAlpha * 0.08f),
+                1.0f to Color.Transparent,
                 center = Offset(w * 0.5f, midY),
-                radius = w * 0.56f * (0.75f + 0.25f * reveal),
+                radius = auraRadius,
             ),
-            size = size,
+            radius = auraRadius,
+            center = Offset(w * 0.5f, midY),
         )
 
         val voicePulse = if (phase == VoiceCallPhase.Muted) {
