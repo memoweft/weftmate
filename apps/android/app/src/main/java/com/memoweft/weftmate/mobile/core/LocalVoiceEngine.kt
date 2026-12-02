@@ -7,10 +7,12 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,6 +89,7 @@ class LocalVoiceEngine(
     private val speakingFlag = AtomicBoolean(false)
     private val speakGeneration = AtomicInteger(0)
     private val activeTrack = AtomicReference<AudioTrack?>(null)
+    private val activePlayer = AtomicReference<MediaPlayer?>(null)
     private val downloadCancelled = AtomicBoolean(false)
 
     private val localModelRoot: File
@@ -550,6 +553,112 @@ class LocalVoiceEngine(
         stopCaptureInternal()
     }
 
+    suspend fun speakOnlineOrOffline(
+        text: String,
+        preferOnline: Boolean = true,
+        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
+        offlineSpeakerId: Int = 3,
+        speed: Float = 1.05f,
+        generation: Int = speakGeneration.get(),
+        onAmplitude: (Float) -> Unit = {},
+    ): Boolean {
+        val clean = stripMarkdownForSpeech(text)
+        if (clean.isBlank()) return true
+        if (generation != speakGeneration.get()) return false
+
+        if (preferOnline) {
+            val playedOnline = speakOnlineEdgeSentence(
+                clean = clean,
+                voiceShortName = edgeVoiceShortName,
+                generation = generation,
+                onAmplitude = onAmplitude,
+            )
+            if (playedOnline) return true
+            if (generation != speakGeneration.get()) return false
+        }
+        return speakSentence(
+            text = clean,
+            speakerId = offlineSpeakerId,
+            speed = speed,
+            generation = generation,
+            onAmplitude = onAmplitude,
+        )
+    }
+
+    private suspend fun speakOnlineEdgeSentence(
+        clean: String,
+        voiceShortName: String,
+        generation: Int,
+        onAmplitude: (Float) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        speakingFlag.set(true)
+        var tempFile: File? = null
+        var player: MediaPlayer? = null
+        try {
+            val mp3 = EdgeTtsClient.synthesizeMp3(
+                text = clean,
+                voiceShortName = voiceShortName,
+                isCancelled = { generation != speakGeneration.get() || !speakingFlag.get() },
+            ) ?: return@withContext false
+
+            if (generation != speakGeneration.get() || !speakingFlag.get()) {
+                return@withContext false
+            }
+
+            val file = File(context.cacheDir, "weft-tts-$generation-${System.nanoTime()}.mp3")
+            file.writeBytes(mp3)
+            tempFile = file
+
+            val finished = AtomicBoolean(false)
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { finished.set(true) }
+                setOnErrorListener { _, _, _ ->
+                    finished.set(true)
+                    true
+                }
+                prepare()
+            }
+            player = mp
+            activePlayer.set(mp)
+            if (generation != speakGeneration.get() || !speakingFlag.get()) {
+                return@withContext false
+            }
+            mp.start()
+
+            var phase = 0f
+            while (!finished.get() && generation == speakGeneration.get() && speakingFlag.get()) {
+                val stillPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+                if (!stillPlaying && finished.get()) break
+                phase += 0.55f
+                val syntheticAmp = (0.35f + 0.35f * kotlin.math.abs(kotlin.math.sin(phase.toDouble())).toFloat())
+                scope.launch(Dispatchers.Main) { onAmplitude(syntheticAmp) }
+                delay(45L)
+            }
+            generation == speakGeneration.get()
+        } catch (t: Throwable) {
+            runCatching { com.memoweft.weftmate.mobile.RunDiagnostics.failed("voice.edge_tts.failure", "edge-tts", t) }
+            false
+        } finally {
+            val mp = player
+            if (mp != null) {
+                activePlayer.compareAndSet(mp, null)
+                runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.release() }
+            }
+            tempFile?.delete()
+            if (generation == speakGeneration.get()) {
+                speakingFlag.set(false)
+            }
+        }
+    }
+
     suspend fun speakSentence(
         text: String,
         speakerId: Int = 3,
@@ -673,6 +782,12 @@ class LocalVoiceEngine(
     fun stopSpeaking() {
         speakGeneration.incrementAndGet()
         speakingFlag.set(false)
+        EdgeTtsClient.cancelActive()
+        val mp = activePlayer.getAndSet(null)
+        if (mp != null) {
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
         val track = activeTrack.getAndSet(null)
         if (track != null) {
             runCatching { track.pause() }

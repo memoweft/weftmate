@@ -93,8 +93,16 @@ class WeftAppState(
         private set
     var voiceSpeakerId by mutableStateOf(LOCAL_VOICE_SPEAKERS.first().id)
         private set
+    var voicePreferOnlineTts by mutableStateOf(true)
+        private set
+    var edgeVoiceShortName by mutableStateOf(EDGE_VOICE_SPEAKERS.first().shortName)
+        private set
     val voiceSpeakerLabel: String
-        get() = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
+        get() = if (voicePreferOnlineTts) {
+            EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == edgeVoiceShortName }?.label ?: "晓晓 · 温柔女声"
+        } else {
+            LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
+        }
 
     var voicePackInstalled by mutableStateOf(false)
         private set
@@ -1549,9 +1557,11 @@ class WeftAppState(
                                 for (sentence in sentences) {
                                     if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
                                     voiceCallAiSubtitle = sentence
-                                    val ok = localVoiceEngine.speakSentence(
+                                    val ok = localVoiceEngine.speakOnlineOrOffline(
                                         text = sentence,
-                                        speakerId = voiceSpeakerId,
+                                        preferOnline = voicePreferOnlineTts,
+                                        edgeVoiceShortName = edgeVoiceShortName,
+                                        offlineSpeakerId = voiceSpeakerId,
                                         generation = gen,
                                         onAmplitude = { amp ->
                                             if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
@@ -1609,11 +1619,25 @@ class WeftAppState(
         }
     }
 
+    fun toggleVoiceOnlineTts() {
+        voicePreferOnlineTts = !voicePreferOnlineTts
+        showNotice(
+            if (voicePreferOnlineTts) "已切回超拟人联网人声（断网自动兜底离线）" else "已切为纯离线本地人声",
+        )
+    }
+
     fun cycleVoiceSpeaker() {
-        val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }
-        val next = LOCAL_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % LOCAL_VOICE_SPEAKERS.size]
-        voiceSpeakerId = next.id
-        showNotice("语音音色：${next.label}")
+        if (voicePreferOnlineTts) {
+            val idx = EDGE_VOICE_SPEAKERS.indexOfFirst { it.shortName == edgeVoiceShortName }
+            val next = EDGE_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % EDGE_VOICE_SPEAKERS.size]
+            edgeVoiceShortName = next.shortName
+            showNotice("语音音色：${next.label}")
+        } else {
+            val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }
+            val next = LOCAL_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % LOCAL_VOICE_SPEAKERS.size]
+            voiceSpeakerId = next.id
+            showNotice("离线音色：${next.label}")
+        }
     }
 
     fun endVoiceCall() {

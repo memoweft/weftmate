@@ -3,6 +3,7 @@ package com.memoweft.weftmate.mobile
 import com.memoweft.weftmate.mobile.core.AppearanceMode
 import com.memoweft.weftmate.mobile.core.ApprovalItem
 import com.memoweft.weftmate.mobile.core.ApprovalMode
+import com.memoweft.weftmate.mobile.core.EdgeTtsClient
 import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.cleanAsrOutput
@@ -187,5 +188,16 @@ class PureNativeCoreUnitTest {
         assertEquals(0.toShort(), pcm[2])
         assertEquals(32767.toShort(), pcm[3])
         assertEquals(32767.toShort(), pcm[4])
+    }
+
+    @Test
+    fun edgeTtsSecMsGecV2MatchesGoldenVectorAndEscapesSsml() {
+        assertEquals(
+            "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2",
+            EdgeTtsClient.generateSecMsGecV2(1700000000.0),
+        )
+        val ssml = EdgeTtsClient.buildSsml("A & B <test>", "zh-CN-XiaoxiaoNeural")
+        assertTrue(ssml.contains("A &amp; B &lt;test&gt;"))
+        assertTrue(ssml.contains("zh-CN-XiaoxiaoNeural"))
     }
 }

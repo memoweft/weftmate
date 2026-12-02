@@ -79,6 +79,7 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.6")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.6")
     implementation("androidx.work:work-runtime:2.9.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     if (sherpaOnnxAar != null) {
         implementation(files(sherpaOnnxAar))
     }

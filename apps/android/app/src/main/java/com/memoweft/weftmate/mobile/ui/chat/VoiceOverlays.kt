@@ -399,7 +399,11 @@ fun VoiceCallOverlay(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (state.isUsingComputer) "${state.connection.hostName} · 本地语音模型" else "手机直连 · 本地语音模型",
+                        text = buildString {
+                            append(if (state.isUsingComputer) state.connection.hostName else "手机直连")
+                            append(" · ")
+                            append(if (state.voicePreferOnlineTts) "超拟人人声（离线兜底）" else "纯离线语音")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.65f),
                         maxLines = 1,
@@ -409,20 +413,41 @@ fun VoiceCallOverlay(
 
                 Spacer(Modifier.width(8.dp))
 
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { state.cycleVoiceSpeaker() },
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                ) {
-                    Text(
-                        text = state.voiceSpeakerLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { state.toggleVoiceOnlineTts() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (state.voicePreferOnlineTts) orbPrimary.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.voicePreferOnlineTts) orbPrimary.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.18f),
+                        ),
+                    ) {
+                        Text(
+                            text = if (state.voicePreferOnlineTts) "超拟人" else "纯离线",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { state.cycleVoiceSpeaker() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    ) {
+                        Text(
+                            text = state.voiceSpeakerLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
