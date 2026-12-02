@@ -45,6 +45,21 @@ enum class VoiceCallPhase {
     Muted,
 }
 
+sealed interface PreparedSpeechClip {
+    val text: String
+
+    data class EdgeMp3(
+        override val text: String,
+        val mp3Bytes: ByteArray,
+    ) : PreparedSpeechClip
+
+    data class OfflinePcm(
+        override val text: String,
+        val pcm16: ShortArray,
+        val sampleRate: Int,
+    ) : PreparedSpeechClip
+}
+
 data class VoiceSpeakerOption(
     val id: Int,
     val label: String,
@@ -553,6 +568,67 @@ class LocalVoiceEngine(
         stopCaptureInternal()
     }
 
+    suspend fun prepareSpeechClip(
+        text: String,
+        preferOnline: Boolean = true,
+        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
+        offlineSpeakerId: Int = 3,
+        speed: Float = 1.05f,
+        generation: Int = speakGeneration.get(),
+    ): PreparedSpeechClip? = withContext(Dispatchers.IO) {
+        val clean = stripMarkdownForSpeech(text)
+        if (clean.isBlank()) return@withContext null
+        if (generation != speakGeneration.get()) return@withContext null
+
+        if (preferOnline) {
+            val mp3 = runCatching {
+                EdgeTtsClient.synthesizeMp3(
+                    text = clean,
+                    voiceShortName = edgeVoiceShortName,
+                    isCancelled = { generation != speakGeneration.get() },
+                )
+            }.getOrNull()
+            if (mp3 != null && mp3.isNotEmpty() && generation == speakGeneration.get()) {
+                return@withContext PreparedSpeechClip.EdgeMp3(clean, mp3)
+            }
+            if (generation != speakGeneration.get()) return@withContext null
+        }
+
+        if (!ensureTtsReady()) return@withContext null
+        val tts = ttsObj ?: return@withContext null
+        val generated = runCatching {
+            synchronized(ttsSynthLock) {
+                if (generation != speakGeneration.get()) return@synchronized null
+                val genMethod = tts.javaClass.getMethod(
+                    "generate",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                )
+                genMethod.invoke(tts, clean, offlineSpeakerId, speed)
+            }
+        }.getOrNull() ?: return@withContext null
+        if (generation != speakGeneration.get()) return@withContext null
+        val samples = runCatching {
+            generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
+        }.getOrNull()
+        val sampleRate = runCatching {
+            (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
+                ?.takeIf { it in 8_000..48_000 }
+        }.getOrNull() ?: ttsSampleRate
+        if (samples == null || samples.isEmpty()) return@withContext null
+        PreparedSpeechClip.OfflinePcm(clean, floatToPcm16(samples), sampleRate)
+    }
+
+    suspend fun playPreparedSpeechClip(
+        clip: PreparedSpeechClip,
+        generation: Int = speakGeneration.get(),
+        onAmplitude: (Float) -> Unit = {},
+    ): Boolean = when (clip) {
+        is PreparedSpeechClip.EdgeMp3 -> playEdgeMp3Bytes(clip.mp3Bytes, generation, onAmplitude)
+        is PreparedSpeechClip.OfflinePcm -> playPcm16Samples(clip.pcm16, clip.sampleRate, generation, onAmplitude)
+    }
+
     suspend fun speakOnlineOrOffline(
         text: String,
         preferOnline: Boolean = true,
@@ -565,46 +641,27 @@ class LocalVoiceEngine(
         val clean = stripMarkdownForSpeech(text)
         if (clean.isBlank()) return true
         if (generation != speakGeneration.get()) return false
-
-        if (preferOnline) {
-            val playedOnline = speakOnlineEdgeSentence(
-                clean = clean,
-                voiceShortName = edgeVoiceShortName,
-                generation = generation,
-                onAmplitude = onAmplitude,
-            )
-            if (playedOnline) return true
-            if (generation != speakGeneration.get()) return false
-        }
-        return speakSentence(
+        val clip = prepareSpeechClip(
             text = clean,
-            speakerId = offlineSpeakerId,
+            preferOnline = preferOnline,
+            edgeVoiceShortName = edgeVoiceShortName,
+            offlineSpeakerId = offlineSpeakerId,
             speed = speed,
             generation = generation,
-            onAmplitude = onAmplitude,
-        )
+        ) ?: return false
+        return playPreparedSpeechClip(clip, generation, onAmplitude)
     }
 
-    private suspend fun speakOnlineEdgeSentence(
-        clean: String,
-        voiceShortName: String,
+    private suspend fun playEdgeMp3Bytes(
+        mp3: ByteArray,
         generation: Int,
         onAmplitude: (Float) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (generation != speakGeneration.get()) return@withContext false
         speakingFlag.set(true)
         var tempFile: File? = null
         var player: MediaPlayer? = null
         try {
-            val mp3 = EdgeTtsClient.synthesizeMp3(
-                text = clean,
-                voiceShortName = voiceShortName,
-                isCancelled = { generation != speakGeneration.get() || !speakingFlag.get() },
-            ) ?: return@withContext false
-
-            if (generation != speakGeneration.get() || !speakingFlag.get()) {
-                return@withContext false
-            }
-
             val file = File(context.cacheDir, "weft-tts-$generation-${System.nanoTime()}.mp3")
             file.writeBytes(mp3)
             tempFile = file
@@ -659,47 +716,16 @@ class LocalVoiceEngine(
         }
     }
 
-    suspend fun speakSentence(
-        text: String,
-        speakerId: Int = 3,
-        speed: Float = 1.05f,
-        generation: Int = speakGeneration.get(),
-        onAmplitude: (Float) -> Unit = {},
+    private suspend fun playPcm16Samples(
+        pcm16: ShortArray,
+        sampleRate: Int,
+        generation: Int,
+        onAmplitude: (Float) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
-        val clean = stripMarkdownForSpeech(text)
-        if (clean.isBlank()) return@withContext true
         if (generation != speakGeneration.get()) return@withContext false
-        if (!ensureTtsReady()) return@withContext false
-        val tts = ttsObj ?: return@withContext false
-
         speakingFlag.set(true)
         var track: AudioTrack? = null
         try {
-            // Use synchronous generate() instead of JNI generateWithCallback() to avoid native callback crashes
-            val generated = synchronized(ttsSynthLock) {
-                if (generation != speakGeneration.get() || !speakingFlag.get()) return@synchronized null
-                val genMethod = tts.javaClass.getMethod(
-                    "generate",
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    Float::class.javaPrimitiveType,
-                )
-                genMethod.invoke(tts, clean, speakerId, speed)
-            } ?: return@withContext false
-
-            if (generation != speakGeneration.get() || !speakingFlag.get()) {
-                return@withContext false
-            }
-
-            val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
-            val sampleRate = (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
-                ?.takeIf { it in 8_000..48_000 } ?: ttsSampleRate
-            if (samples == null || samples.isEmpty()) {
-                return@withContext true
-            }
-
-            // Convert Float PCM -> universally supported PCM 16-bit (avoids OEM ENCODING_PCM_FLOAT HAL failures)
-            val pcm16 = floatToPcm16(samples)
             val minBufBytes = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
@@ -774,6 +800,23 @@ class LocalVoiceEngine(
                 speakingFlag.set(false)
             }
         }
+    }
+
+    suspend fun speakSentence(
+        text: String,
+        speakerId: Int = 3,
+        speed: Float = 1.05f,
+        generation: Int = speakGeneration.get(),
+        onAmplitude: (Float) -> Unit = {},
+    ): Boolean {
+        val clip = prepareSpeechClip(
+            text = text,
+            preferOnline = false,
+            offlineSpeakerId = speakerId,
+            speed = speed,
+            generation = generation,
+        ) ?: return false
+        return playPreparedSpeechClip(clip, generation, onAmplitude)
     }
 
     fun nextSpeakGeneration(): Int = speakGeneration.incrementAndGet()
@@ -996,4 +1039,66 @@ internal fun extractSpeakableSentences(text: String, flush: Boolean): Pair<List<
         return out to ""
     }
     return out to remaining
+}
+
+/**
+ * Extracts cohesive speech chunks so Edge Neural TTS speaks naturally without artificial
+ * 1-2s pauses between short sentences:
+ * - When [flush] is true (reply completed), coalesces adjacent sentences up to [maxChunkChars]
+ *   so short/medium paragraphs play as one seamless natural utterance.
+ * - While streaming, waits until the first chunk reaches [firstChunkMinChars] (or a natural
+ *   long clause), and groups subsequent sentences up to [maxChunkChars] for lookahead prefetch.
+ */
+internal fun extractCohesiveSpeechChunks(
+    buffer: String,
+    flush: Boolean,
+    isFirstChunk: Boolean,
+    firstChunkMinChars: Int = 24,
+    maxChunkChars: Int = 200,
+): Pair<List<String>, String> {
+    if (buffer.isEmpty()) return emptyList<String>() to ""
+    val (rawSentences, rawRest) = extractSpeakableSentences(buffer, flush = flush)
+    if (rawSentences.isEmpty()) return emptyList<String>() to buffer
+
+    val chunks = mutableListOf<String>()
+    val current = StringBuilder()
+    var first = isFirstChunk
+
+    for (sentence in rawSentences) {
+        val cleanSentence = sentence.trim()
+        if (cleanSentence.isEmpty()) continue
+        if (current.isNotEmpty() && current.length + cleanSentence.length + 1 > maxChunkChars) {
+            chunks += current.toString().trim()
+            current.clear()
+            first = false
+        }
+        if (current.isNotEmpty()) current.append(' ')
+        current.append(cleanSentence)
+
+        // When streaming the very first chunk, emit early once we have a natural lead-in so first-word latency stays snappy
+        if (!flush && first && current.length >= firstChunkMinChars) {
+            chunks += current.toString().trim()
+            current.clear()
+            first = false
+        }
+    }
+
+    if (flush) {
+        if (current.isNotEmpty()) {
+            chunks += current.toString().trim()
+        }
+        return chunks to ""
+    }
+
+    // While still streaming: if we haven't met the threshold for a cohesive chunk yet, hold it in rest
+    val minReady = if (first) firstChunkMinChars else 64
+    if (current.isNotEmpty()) {
+        if (current.length >= minReady) {
+            chunks += current.toString().trim()
+            return chunks to rawRest
+        }
+        val carried = if (rawRest.isBlank()) current.toString() else "${current} $rawRest"
+        return chunks to carried
+    }
+    return chunks to rawRest
 }

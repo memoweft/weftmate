@@ -7,6 +7,7 @@ import com.memoweft.weftmate.mobile.core.EdgeTtsClient
 import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.cleanAsrOutput
+import com.memoweft.weftmate.mobile.core.extractCohesiveSpeechChunks
 import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
 import com.memoweft.weftmate.mobile.core.floatToPcm16
 import com.memoweft.weftmate.mobile.core.formatDuration
@@ -188,6 +189,18 @@ class PureNativeCoreUnitTest {
         assertEquals(0.toShort(), pcm[2])
         assertEquals(32767.toShort(), pcm[3])
         assertEquals(32767.toShort(), pcm[4])
+    }
+
+    @Test
+    fun cohesiveSpeechChunksAvoidFragmentingShortParagraphs() {
+        val weather = "抱歉搞错了！无锡明天（12月3日）：14–19°C，体感差不多。全天多云转阴，有轻度霾，降雨概率较低（7–22%），风力不大（4–15 km/h）。穿件薄外套就行，不用带伞。"
+        val (flushedChunks, rest) = extractCohesiveSpeechChunks(weather, flush = true, isFirstChunk = true)
+        assertEquals(1, flushedChunks.size)
+        assertEquals("", rest)
+
+        val (shortWait, carried) = extractCohesiveSpeechChunks("抱歉搞错了！", flush = false, isFirstChunk = true)
+        assertEquals(emptyList<String>(), shortWait)
+        assertEquals("抱歉搞错了！", carried)
     }
 
     @Test

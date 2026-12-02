@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.memoweft.weftmate.mobile.ActivityNotificationPolicy
@@ -28,9 +29,11 @@ import com.memoweft.weftmate.mobile.resolvedAppearanceDark
 import com.memoweft.weftmate.mobile.systemAppearanceDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -83,9 +86,15 @@ class WeftAppState(
 
     var voiceCallActive by mutableStateOf(false)
         private set
+    var voiceCallThemeOverride by mutableStateOf<Boolean?>(null)
+        private set
+    val voiceCallDark: Boolean
+        get() = voiceCallThemeOverride ?: isDark
     var voiceCallPhase by mutableStateOf(VoiceCallPhase.Loading)
         private set
     var voiceCallMuted by mutableStateOf(false)
+        private set
+    var voiceInterruptTick by mutableIntStateOf(0)
         private set
     var voiceCallUserSubtitle by mutableStateOf("")
         private set
@@ -103,6 +112,8 @@ class WeftAppState(
         } else {
             LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
         }
+    val voiceSpeakerShortLabel: String
+        get() = voiceSpeakerLabel.substringBefore(" · ").trim().ifBlank { voiceSpeakerLabel }
 
     var voicePackInstalled by mutableStateOf(false)
         private set
@@ -1525,66 +1536,102 @@ class WeftAppState(
         voiceReplyWatchJob?.cancel()
         val gen = localVoiceEngine.nextSpeakGeneration()
         voiceReplyWatchJob = scope.launch {
+            val prefetchQueue = Channel<Pair<String, Deferred<PreparedSpeechClip?>>>(capacity = 4)
             try {
-                var consumedChars = 0
-                var pendingBuffer = ""
-                var activeRowId: String? = null
-                var sawReplyStart = false
-                val startedAt = System.currentTimeMillis()
-
-                while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
-                    val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
-                    if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
-                        val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
-                        if (isNewReply) {
-                            if (activeRowId != lastAssistant.id) {
-                                activeRowId = lastAssistant.id
-                                consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
-                                pendingBuffer = ""
-                            }
-                            sawReplyStart = true
-                            val fullText = lastAssistant.text
-                            if (fullText.length > consumedChars) {
-                                val delta = fullText.substring(consumedChars)
-                                consumedChars = fullText.length
-                                pendingBuffer += delta
-                                voiceCallAiSubtitle = fullText.takeLast(160)
-                            }
-                            val (sentences, rest) = extractSpeakableSentences(pendingBuffer, flush = !isRunning && !lastAssistant.streaming)
-                            pendingBuffer = rest
-                            if (sentences.isNotEmpty()) {
-                                voiceCallPhase = VoiceCallPhase.Speaking
-                                for (sentence in sentences) {
-                                    if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
-                                    voiceCallAiSubtitle = sentence
-                                    val ok = localVoiceEngine.speakOnlineOrOffline(
-                                        text = sentence,
-                                        preferOnline = voicePreferOnlineTts,
-                                        edgeVoiceShortName = edgeVoiceShortName,
-                                        offlineSpeakerId = voiceSpeakerId,
-                                        generation = gen,
-                                        onAmplitude = { amp ->
-                                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
-                                                voiceAmplitude = amp
-                                            }
-                                        },
-                                    )
-                                    if (!ok) break
-                                }
-                            }
+                coroutineScope {
+                    // Consumer: plays prefetched audio clips back-to-back with ~0ms gap
+                    val playerJob = launch {
+                        for ((chunkText, deferredClip) in prefetchQueue) {
+                            if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                            val clip = deferredClip.await() ?: continue
+                            if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                            voiceCallPhase = VoiceCallPhase.Speaking
+                            voiceCallAiSubtitle = chunkText
+                            val ok = localVoiceEngine.playPreparedSpeechClip(
+                                clip = clip,
+                                generation = gen,
+                                onAmplitude = { amp ->
+                                    if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
+                                        voiceAmplitude = amp
+                                    }
+                                },
+                            )
+                            if (!ok) break
                         }
                     }
-                    val settled = !isRunning && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
-                    if (settled && pendingBuffer.isBlank()) {
-                        break
+
+                    // Producer: continuously tracks streamed reply and prefetches next TTS clips concurrently
+                    try {
+                        var consumedChars = 0
+                        var pendingBuffer = ""
+                        var activeRowId: String? = null
+                        var sawReplyStart = false
+                        var emittedAny = false
+                        val startedAt = System.currentTimeMillis()
+
+                        while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                            val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                            val replyStreaming = isRunning || (lastAssistant?.streaming == true)
+                            if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
+                                val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
+                                if (isNewReply) {
+                                    if (activeRowId != lastAssistant.id) {
+                                        activeRowId = lastAssistant.id
+                                        consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
+                                        pendingBuffer = ""
+                                    }
+                                    sawReplyStart = true
+                                    val fullText = lastAssistant.text
+                                    if (fullText.length > consumedChars) {
+                                        val delta = fullText.substring(consumedChars)
+                                        consumedChars = fullText.length
+                                        pendingBuffer += delta
+                                        if (!emittedAny) {
+                                            voiceCallAiSubtitle = fullText.takeLast(160)
+                                        }
+                                    }
+                                    val (chunks, rest) = extractCohesiveSpeechChunks(
+                                        buffer = pendingBuffer,
+                                        flush = !replyStreaming,
+                                        isFirstChunk = !emittedAny,
+                                    )
+                                    pendingBuffer = rest
+                                    for (chunk in chunks) {
+                                        if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                                        emittedAny = true
+                                        val preferOnline = voicePreferOnlineTts
+                                        val edgeVoice = edgeVoiceShortName
+                                        val offlineId = voiceSpeakerId
+                                        val deferred = async(Dispatchers.IO) {
+                                            localVoiceEngine.prepareSpeechClip(
+                                                text = chunk,
+                                                preferOnline = preferOnline,
+                                                edgeVoiceShortName = edgeVoice,
+                                                offlineSpeakerId = offlineId,
+                                                generation = gen,
+                                            )
+                                        }
+                                        prefetchQueue.send(chunk to deferred)
+                                    }
+                                }
+                            }
+                            val settled = !replyStreaming && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
+                            if (settled && pendingBuffer.isBlank()) {
+                                break
+                            }
+                            delay(120L)
+                        }
+                    } finally {
+                        prefetchQueue.close()
                     }
-                    delay(180L)
+                    playerJob.join()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 showNotice("语音播报遇到问题：${friendlyError(t)}")
             } finally {
+                prefetchQueue.cancel()
                 if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
                     voiceAmplitude = 0f
                     voiceCallPhase = if (voiceCallMuted) VoiceCallPhase.Muted else VoiceCallPhase.Listening
@@ -1595,6 +1642,7 @@ class WeftAppState(
 
     fun interruptVoiceCall() {
         if (!voiceCallActive) return
+        voiceInterruptTick++
         voiceReplyWatchJob?.cancel()
         voiceReplyWatchJob = null
         localVoiceEngine.stopSpeaking()
@@ -1619,11 +1667,34 @@ class WeftAppState(
         }
     }
 
-    fun toggleVoiceOnlineTts() {
-        voicePreferOnlineTts = !voicePreferOnlineTts
+    fun toggleVoiceCallTheme() {
+        voiceCallThemeOverride = !voiceCallDark
+    }
+
+    fun updateVoicePreferOnlineTts(preferOnline: Boolean) {
+        if (voicePreferOnlineTts == preferOnline) return
+        voicePreferOnlineTts = preferOnline
         showNotice(
             if (voicePreferOnlineTts) "已切回超拟人联网人声（断网自动兜底离线）" else "已切为纯离线本地人声",
         )
+    }
+
+    fun selectEdgeVoice(shortName: String) {
+        val option = EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == shortName } ?: return
+        voicePreferOnlineTts = true
+        edgeVoiceShortName = option.shortName
+        showNotice("语音音色：${option.label}")
+    }
+
+    fun selectLocalVoiceSpeaker(id: Int) {
+        val option = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == id } ?: return
+        voicePreferOnlineTts = false
+        voiceSpeakerId = option.id
+        showNotice("离线音色：${option.label}")
+    }
+
+    fun toggleVoiceOnlineTts() {
+        updateVoicePreferOnlineTts(!voicePreferOnlineTts)
     }
 
     fun cycleVoiceSpeaker() {

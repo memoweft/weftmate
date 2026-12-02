@@ -15,6 +15,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,7 +31,11 @@ val EDGE_VOICE_SPEAKERS = listOf(
     EdgeVoiceSpeaker("zh-CN-XiaoyiNeural", "晓伊 · 灵动女声"),
     EdgeVoiceSpeaker("zh-CN-YunxiNeural", "云希 · 阳光男声"),
     EdgeVoiceSpeaker("zh-CN-YunjianNeural", "云健 · 沉稳男声"),
-    EdgeVoiceSpeaker("zh-CN-XiaochenNeural", "晓辰 · 闲聊女声"),
+    EdgeVoiceSpeaker("zh-CN-YunyangNeural", "云扬 · 专业播音"),
+    EdgeVoiceSpeaker("zh-CN-YunxiaNeural", "云夏 · 清朗少年"),
+    EdgeVoiceSpeaker("zh-TW-HsiaoChenNeural", "晓臻 · 台湾温柔女声"),
+    EdgeVoiceSpeaker("zh-CN-liaoning-XiaobeiNeural", "晓北 · 东北趣味女声"),
+    EdgeVoiceSpeaker("zh-HK-HiuGaaiNeural", "晓佳 · 粤语女声"),
 )
 
 /**
@@ -51,7 +56,7 @@ object EdgeTtsClient {
     private var clockSkewSeconds: Double = 0.0
 
     private val random = SecureRandom()
-    private val activeSocket = AtomicReference<WebSocket?>(null)
+    private val activeSockets = CopyOnWriteArraySet<WebSocket>()
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -62,7 +67,11 @@ object EdgeTtsClient {
     }
 
     fun cancelActive() {
-        activeSocket.getAndSet(null)?.cancel()
+        val snapshot = activeSockets.toList()
+        activeSockets.clear()
+        for (ws in snapshot) {
+            runCatching { ws.cancel() }
+        }
     }
 
     /**
@@ -192,7 +201,7 @@ object EdgeTtsClient {
                 }
             },
         )
-        activeSocket.set(ws)
+        activeSockets.add(ws)
         try {
             val completed = latch.await(12, TimeUnit.SECONDS)
             if (!completed || isCancelled()) {
@@ -206,7 +215,7 @@ object EdgeTtsClient {
                 SynthResult(audio = null, httpStatus = statusRef.get(), serverDate = dateRef.get())
             }
         } finally {
-            activeSocket.compareAndSet(ws, null)
+            activeSockets.remove(ws)
         }
     }
 

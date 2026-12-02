@@ -53,8 +53,9 @@ fun WeftAppRoot(
     onShareDiagnostics: () -> Unit,
     onApplySystemBars: (Boolean, String) -> Unit,
 ) {
-    LaunchedEffect(state.isDark, state.appearanceMode) {
-        onApplySystemBars(state.isDark, state.appearanceMode.key)
+    LaunchedEffect(state.isDark, state.appearanceMode, state.voiceCallActive, state.voiceCallDark) {
+        val effectiveDark = if (state.voiceCallActive) state.voiceCallDark else state.isDark
+        onApplySystemBars(effectiveDark, state.appearanceMode.key)
     }
 
     WeftTheme(dark = state.isDark, fontSize = state.fontSize) {
