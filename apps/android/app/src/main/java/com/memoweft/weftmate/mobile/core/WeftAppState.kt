@@ -88,10 +88,6 @@ class WeftAppState(
 
     var voiceCallActive by mutableStateOf(false)
         private set
-    var voiceCallThemeOverride by mutableStateOf<Boolean?>(null)
-        private set
-    val voiceCallDark: Boolean
-        get() = voiceCallThemeOverride ?: isDark
     var voiceCallPhase by mutableStateOf(VoiceCallPhase.Loading)
         private set
     var voiceCallMuted by mutableStateOf(false)
@@ -1688,10 +1684,6 @@ class WeftAppState(
                 voiceCallPhase = VoiceCallPhase.Listening
             }
         }
-    }
-
-    fun toggleVoiceCallTheme() {
-        voiceCallThemeOverride = !voiceCallDark
     }
 
     fun updateVoicePreferOnlineTts(preferOnline: Boolean) {

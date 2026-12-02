@@ -3,6 +3,8 @@ package com.memoweft.weftmate.mobile.ui.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +79,8 @@ fun ChatDrawerSheet(
     onClose: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var search by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("all") } // all, computer, phone
     var renameTarget by remember { mutableStateOf<ChatConversation?>(null) }
@@ -138,7 +146,11 @@ fun ChatDrawerSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(scheme.scrim.copy(alpha = 0.42f))
-                .clickable(onClick = onClose),
+                .clickable {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onClose()
+                },
         )
 
         Surface(
@@ -230,7 +242,16 @@ fun ChatDrawerSheet(
                 Spacer(Modifier.height(14.dp))
 
                 // Agent Workspace Navigation Entries (replaces cluttered bottom 5-tab bar)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                    },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     DrawerModuleRow(
                         iconRes = R.drawable.wm_bell,
                         label = "动态",
@@ -295,7 +316,16 @@ fun ChatDrawerSheet(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                            },
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         if (projectGroups.isNotEmpty()) {

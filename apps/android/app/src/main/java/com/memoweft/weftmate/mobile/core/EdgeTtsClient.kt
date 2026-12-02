@@ -24,18 +24,16 @@ import java.util.concurrent.atomic.AtomicReference
 data class EdgeVoiceSpeaker(
     val shortName: String,
     val label: String,
+    val description: String = "",
+    val rate: String = "+3%",
+    val pitch: String = "+0Hz",
 )
 
 val EDGE_VOICE_SPEAKERS = listOf(
-    EdgeVoiceSpeaker("zh-CN-XiaoxiaoNeural", "晓晓 · 温柔女声"),
-    EdgeVoiceSpeaker("zh-CN-XiaoyiNeural", "晓伊 · 灵动女声"),
-    EdgeVoiceSpeaker("zh-CN-YunxiNeural", "云希 · 阳光男声"),
-    EdgeVoiceSpeaker("zh-CN-YunjianNeural", "云健 · 沉稳男声"),
-    EdgeVoiceSpeaker("zh-CN-YunyangNeural", "云扬 · 专业播音"),
-    EdgeVoiceSpeaker("zh-CN-YunxiaNeural", "云夏 · 清朗少年"),
-    EdgeVoiceSpeaker("zh-TW-HsiaoChenNeural", "晓臻 · 台湾温柔女声"),
-    EdgeVoiceSpeaker("zh-CN-liaoning-XiaobeiNeural", "晓北 · 东北趣味女声"),
-    EdgeVoiceSpeaker("zh-HK-HiuGaaiNeural", "晓佳 · 粤语女声"),
+    EdgeVoiceSpeaker("zh-CN-XiaoyiNeural", "晓伊", "灵动少女 · 语气轻快自然", rate = "+4%", pitch = "+2Hz"),
+    EdgeVoiceSpeaker("zh-CN-XiaoxiaoNeural", "晓晓", "温柔亲切 · 细腻柔和", rate = "+2%", pitch = "+0Hz"),
+    EdgeVoiceSpeaker("en-US-AvaMultilingualNeural", "Ava", "亲切自然 · 拟人口语感", rate = "+2%", pitch = "+0Hz"),
+    EdgeVoiceSpeaker("en-US-EmmaMultilingualNeural", "Emma", "清澈甜美 · 轻松聊天气质", rate = "+3%", pitch = "+0Hz"),
 )
 
 /**
@@ -81,16 +79,20 @@ object EdgeTtsClient {
     fun synthesizeMp3(
         text: String,
         voiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
-        rate: String = "+6%",
+        rate: String? = null,
+        pitch: String? = null,
         isCancelled: () -> Boolean = { false },
     ): ByteArray? {
         val clean = text.trim()
         if (clean.isEmpty() || isCancelled()) return null
-        val first = attemptSynthesize(clean, voiceShortName, rate, isCancelled)
+        val preset = EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == voiceShortName }
+        val effectiveRate = rate ?: preset?.rate ?: "+3%"
+        val effectivePitch = pitch ?: preset?.pitch ?: "+0Hz"
+        val first = attemptSynthesize(clean, voiceShortName, effectiveRate, effectivePitch, isCancelled)
         if (first.audio != null) return first.audio
         if (first.httpStatus == 403 && first.serverDate != null && !isCancelled()) {
             adjustClockSkewFromHttpDate(first.serverDate)
-            return attemptSynthesize(clean, voiceShortName, rate, isCancelled).audio
+            return attemptSynthesize(clean, voiceShortName, effectiveRate, effectivePitch, isCancelled).audio
         }
         return null
     }
@@ -105,6 +107,7 @@ object EdgeTtsClient {
         text: String,
         voiceShortName: String,
         rate: String,
+        pitch: String,
         isCancelled: () -> Boolean,
     ): SynthResult {
         val connId = UUID.randomUUID().toString().replace("-", "")
@@ -147,7 +150,7 @@ object EdgeTtsClient {
                             "Path:speech.config\r\n\r\n" +
                             """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""" +
                             "\r\n"
-                    val ssml = buildSsml(text, voiceShortName, rate)
+                    val ssml = buildSsml(text, voiceShortName, rate, pitch)
                     val ssmlMsg =
                         "X-RequestId:$connId\r\n" +
                             "Content-Type:application/ssml+xml\r\n" +
@@ -219,11 +222,16 @@ object EdgeTtsClient {
         }
     }
 
-    internal fun buildSsml(text: String, voiceShortName: String, rate: String = "+6%"): String {
+    internal fun buildSsml(
+        text: String,
+        voiceShortName: String,
+        rate: String = "+3%",
+        pitch: String = "+0Hz",
+    ): String {
         val escaped = escapeXml(text)
         return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>" +
             "<voice name='$voiceShortName'>" +
-            "<prosody pitch='+0Hz' rate='$rate' volume='+0%'>" +
+            "<prosody pitch='$pitch' rate='$rate' volume='+0%'>" +
             escaped +
             "</prosody></voice></speak>"
     }

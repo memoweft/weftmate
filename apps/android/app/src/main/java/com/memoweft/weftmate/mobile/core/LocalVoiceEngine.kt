@@ -68,8 +68,6 @@ data class VoiceSpeakerOption(
 val LOCAL_VOICE_SPEAKERS = listOf(
     VoiceSpeakerOption(3, "温暖女声"),
     VoiceSpeakerOption(10, "清亮女声"),
-    VoiceSpeakerOption(58, "沉稳男声"),
-    VoiceSpeakerOption(65, "阳光男声"),
 )
 
 /**

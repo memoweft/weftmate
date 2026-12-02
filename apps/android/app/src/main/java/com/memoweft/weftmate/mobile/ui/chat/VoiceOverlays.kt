@@ -344,8 +344,7 @@ fun VoiceGestureOverlay(
 
 /**
  * Mode 2: Full-screen local/hybrid voice call interface — Weft Silk Ribbons (经纬丝带).
- * Automatically adapts to WeftMate's Dark (星夜经纬) and Light (纸墨经纬) themes,
- * with a quick in-call theme toggle, unified voice picker sheet, and live transcript sheet.
+ * Follows the app's global Dark/Light theme seamlessly with quiet borderless flagship controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -354,7 +353,7 @@ fun VoiceCallOverlay(
     modifier: Modifier = Modifier,
 ) {
     val phase = state.voiceCallPhase
-    val dark = state.voiceCallDark
+    val dark = state.isDark
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
 
@@ -371,67 +370,30 @@ fun VoiceCallOverlay(
         label = "weft-amp",
     )
 
-    // Adaptive Dark (星夜经纬) & Light (纸墨经纬) palette
-    val bgTop by animateColorAsState(
-        targetValue = if (dark) Color(0xFF0A1222) else Color(0xFFFDFCF8),
-        animationSpec = tween(260),
-        label = "vc-bg-top",
-    )
-    val bgMid by animateColorAsState(
-        targetValue = if (dark) Color(0xFF070B14) else Color(0xFFF5F2EA),
-        animationSpec = tween(260),
-        label = "vc-bg-mid",
-    )
-    val bgBottom by animateColorAsState(
-        targetValue = if (dark) Color(0xFF04070D) else Color(0xFFECE8DD),
-        animationSpec = tween(260),
-        label = "vc-bg-bottom",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (dark) Color(0xFFF8FAFC) else Color(0xFF161922),
-        animationSpec = tween(220),
-        label = "vc-title",
-    )
-    val subColor by animateColorAsState(
-        targetValue = if (dark) Color(0xFF94A3B8) else Color(0xFF6B7280),
-        animationSpec = tween(220),
-        label = "vc-sub",
-    )
-    val captionColor by animateColorAsState(
-        targetValue = if (dark) Color(0xFFF1F5F9).copy(alpha = 0.92f) else Color(0xFF1F2430),
-        animationSpec = tween(220),
-        label = "vc-caption",
-    )
-    val pillBg by animateColorAsState(
-        targetValue = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.84f),
-        animationSpec = tween(220),
-        label = "vc-pill-bg",
-    )
-    val pillBorder by animateColorAsState(
-        targetValue = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFF161922).copy(alpha = 0.10f),
-        animationSpec = tween(220),
-        label = "vc-pill-border",
-    )
+    // Refined Dark (星夜经纬) & Light (纸墨经纬) palette — zero wireframe borders
+    val bgTop = if (dark) Color(0xFF090E1A) else Color(0xFFFBF9F4)
+    val bgMid = if (dark) Color(0xFF060911) else Color(0xFFF5F2EA)
+    val bgBottom = if (dark) Color(0xFF04060C) else Color(0xFFEEEAE0)
+    val titleColor = if (dark) Color(0xFFF1F5F9) else Color(0xFF161922)
+    val subColor = if (dark) Color(0xFF8B98AD) else Color(0xFF6B7280)
+    val captionColor = if (dark) Color(0xFFF8FAFC).copy(alpha = 0.90f) else Color(0xFF1F2430)
+    val tonalSurface = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFFE9E5DC)
+    val invertedBg = if (dark) Color(0xFFF8FAFC) else Color(0xFF181A20)
+    val invertedFg = if (dark) Color(0xFF0B0F19) else Color(0xFFFBF9F4)
 
     val phaseAccent by animateColorAsState(
         targetValue = when (phase) {
             VoiceCallPhase.Loading -> if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
-            VoiceCallPhase.Listening -> if (dark) Color(0xFF7DD3FC) else Color(0xFF2563EB)
+            VoiceCallPhase.Listening -> if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
             VoiceCallPhase.Thinking -> if (dark) Color(0xFFC4B5FD) else Color(0xFF6D28D9)
             VoiceCallPhase.Speaking -> if (dark) Color(0xFF5EEAD4) else Color(0xFF0F766E)
-            VoiceCallPhase.Muted -> if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
+            VoiceCallPhase.Muted -> if (dark) Color(0xFF64748B) else Color(0xFF9CA3AF)
         },
         animationSpec = tween(300),
         label = "vc-phase-accent",
     )
 
     val hangupColor = if (dark) Color(0xFFE5484D) else Color(0xFFDC3B3E)
-    val hangupLabelColor = if (dark) Color(0xFFFCA5A5) else Color(0xFFDC3B3E)
-    val themeIconRotation by animateFloatAsState(
-        targetValue = if (dark) 0f else 360f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-        label = "vc-theme-rotate",
-    )
     val muteSlashProgress by animateFloatAsState(
         targetValue = if (state.voiceCallMuted) 1f else 0f,
         animationSpec = tween(240, easing = FastOutSlowInEasing),
@@ -473,7 +435,7 @@ fun VoiceCallOverlay(
                     ),
                 ),
         ) {
-            // Full-screen seamless Weft Silk Ribbons layer (zero rectangular clipping edges!)
+            // Full-screen seamless Weft Silk Ribbons layer (zero clipping edges)
             WeftSilkRibbonCanvas(
                 phase = phase,
                 amplitude = smoothAmp,
@@ -488,255 +450,160 @@ fun VoiceCallOverlay(
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
-                // Top bar: model + quick Dark/Light toggle + unified voice capsule
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.selectedModel?.displayName ?: "WeftMate 语音通话",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = buildString {
-                            append(if (state.isUsingComputer) state.connection.hostName else "手机直连")
-                            append(" · ")
-                            append(if (state.voicePreferOnlineTts) "离线兜底" else "纯离线语音")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Spacer(Modifier.width(10.dp))
-
+                // Ultra-clean editorial top bar: quiet model name on left, subtle borderless voice selector on right
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Quick Dark / Light theme switch right inside voice call with smooth rotation animation
-                    Surface(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable { state.toggleVoiceCallTheme() },
-                        shape = CircleShape,
-                        color = pillBg,
-                        border = BorderStroke(1.dp, pillBorder),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AnimatedContent(
-                                targetState = dark,
-                                transitionSpec = {
-                                    (fadeIn(tween(220)) + scaleIn(initialScale = 0.7f, animationSpec = tween(220))) togetherWith
-                                        (fadeOut(tween(160)) + scaleOut(targetScale = 0.7f, animationSpec = tween(160)))
-                                },
-                                label = "vc-theme-icon",
-                            ) { isNight ->
-                                Icon(
-                                    painter = painterResource(if (isNight) R.drawable.wm_sun else R.drawable.wm_moon),
-                                    contentDescription = if (isNight) "切浅色主题" else "切深色主题",
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .rotate(themeIconRotation),
-                                    tint = titleColor.copy(alpha = 0.86f),
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = state.selectedModel?.displayName ?: "WeftMate",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
 
-                    // Single unified sleek voice capsule (opens engine + speaker picker sheet)
-                    Surface(
+                    Spacer(Modifier.width(12.dp))
+
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { showVoiceSheet = true },
-                        shape = RoundedCornerShape(999.dp),
-                        color = pillBg,
-                        border = BorderStroke(1.dp, pillBorder),
+                            .clickable { showVoiceSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(phaseAccent),
+                        Text(
+                            text = state.voiceSpeakerShortLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = subColor,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            painter = painterResource(R.drawable.wm_down),
+                            contentDescription = "选择音色",
+                            modifier = Modifier.size(13.dp),
+                            tint = subColor.copy(alpha = 0.75f),
+                        )
+                    }
+                }
+
+                // Center Stage: Invisible tap zone over ribbons + calm status & live captions
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(bottom = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (phase == VoiceCallPhase.Speaking || phase == VoiceCallPhase.Thinking) {
+                                    state.interruptVoiceCall()
+                                } else if (phase == VoiceCallPhase.Muted) {
+                                    state.toggleVoiceCallMute()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (phase == VoiceCallPhase.Loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                color = titleColor.copy(alpha = 0.55f),
+                                strokeWidth = 2.dp,
                             )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = when (phase) {
+                                VoiceCallPhase.Loading -> "正在准备语音…"
+                                VoiceCallPhase.Listening -> "聆听中"
+                                VoiceCallPhase.Thinking -> "思考中…"
+                                VoiceCallPhase.Speaking -> "${state.voiceSpeakerShortLabel}回复中"
+                                VoiceCallPhase.Muted -> "已静音"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.6.sp,
+                            color = phaseAccent,
+                            textAlign = TextAlign.Center,
+                        )
+
+                        val primaryCaption = when {
+                            phase == VoiceCallPhase.Speaking && state.voiceCallAiSubtitle.isNotBlank() -> state.voiceCallAiSubtitle
+                            phase == VoiceCallPhase.Thinking && state.voiceCallUserSubtitle.isNotBlank() -> state.voiceCallUserSubtitle
+                            phase == VoiceCallPhase.Muted -> ""
+                            state.voiceCallAiSubtitle.isNotBlank() && state.voiceCallUserSubtitle.isBlank() -> state.voiceCallAiSubtitle
+                            state.voiceCallUserSubtitle.isNotBlank() -> state.voiceCallUserSubtitle
+                            else -> ""
+                        }
+
+                        if (primaryCaption.isNotBlank()) {
                             Text(
-                                text = "${state.voiceSpeakerShortLabel} · ${if (state.voicePreferOnlineTts) "超拟人" else "离线"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = titleColor,
-                                maxLines = 1,
-                            )
-                            Icon(
-                                painter = painterResource(R.drawable.wm_down),
-                                contentDescription = "切换音色",
-                                modifier = Modifier.size(13.dp),
-                                tint = subColor,
+                                text = primaryCaption,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = captionColor,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 25.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
-            }
 
-            // Center Stage: Invisible tap zone over full-screen ribbons + Editorial Live Captions
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .padding(bottom = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
+                // Bottom Dock: Three clean borderless flagship circles (no wireframe strokes, no micro-label clutter)
+                Row(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(210.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            if (phase == VoiceCallPhase.Speaking || phase == VoiceCallPhase.Thinking) {
-                                state.interruptVoiceCall()
-                            } else if (phase == VoiceCallPhase.Muted) {
-                                state.toggleVoiceCallMute()
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
+                        .padding(horizontal = 44.dp, vertical = 34.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (phase == VoiceCallPhase.Loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            color = phaseAccent,
-                            strokeWidth = 2.5.dp,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(6.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = when (phase) {
-                            VoiceCallPhase.Loading -> "正在准备本地语音引擎…"
-                            VoiceCallPhase.Listening -> "正在聆听 · 直接说话即可"
-                            VoiceCallPhase.Thinking -> "思考中…"
-                            VoiceCallPhase.Speaking -> "${state.voiceSpeakerShortLabel}正在回复 · 轻点丝带可打断"
-                            VoiceCallPhase.Muted -> "麦克风已静音"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = phaseAccent,
-                        textAlign = TextAlign.Center,
+                    // Left: Mute / Unmute (borderless tonal circle -> high-contrast inverted when muted)
+                    val muteBg by animateColorAsState(
+                        targetValue = if (state.voiceCallMuted) invertedBg else tonalSurface,
+                        animationSpec = tween(220),
+                        label = "vc-mute-bg",
+                    )
+                    val muteTint by animateColorAsState(
+                        targetValue = if (state.voiceCallMuted) invertedFg else titleColor,
+                        animationSpec = tween(220),
+                        label = "vc-mute-tint",
                     )
 
-                    val primaryCaption = when {
-                        phase == VoiceCallPhase.Speaking && state.voiceCallAiSubtitle.isNotBlank() -> state.voiceCallAiSubtitle
-                        phase == VoiceCallPhase.Thinking && state.voiceCallUserSubtitle.isNotBlank() -> "“${state.voiceCallUserSubtitle}”"
-                        phase == VoiceCallPhase.Muted -> "轻点左下角恢复收音"
-                        state.voiceCallAiSubtitle.isNotBlank() && state.voiceCallUserSubtitle.isBlank() -> state.voiceCallAiSubtitle
-                        state.voiceCallUserSubtitle.isNotBlank() -> "“${state.voiceCallUserSubtitle}”"
-                        else -> ""
-                    }
-                    val secondaryCaption = when {
-                        phase == VoiceCallPhase.Speaking && state.voiceCallUserSubtitle.isNotBlank() -> "你：${state.voiceCallUserSubtitle}"
-                        else -> ""
-                    }
-
-                    if (secondaryCaption.isNotBlank()) {
-                        Text(
-                            text = secondaryCaption,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = subColor,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (primaryCaption.isNotBlank()) {
-                        Text(
-                            text = primaryCaption,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = captionColor,
-                            textAlign = TextAlign.Center,
-                            lineHeight = 24.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            // Bottom Dock: Mute / Dynamic Action (看对话 or 打断) / Hangup — zero duplicate mic icons
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp, vertical = 26.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Left: Mute / Unmute
-                val muteBg by animateColorAsState(
-                    targetValue = when {
-                        state.voiceCallMuted && dark -> Color(0xFFF59E0B).copy(alpha = 0.28f)
-                        state.voiceCallMuted && !dark -> Color(0xFFFEF3C7)
-                        else -> pillBg
-                    },
-                    animationSpec = tween(200),
-                    label = "vc-mute-bg",
-                )
-                val muteBorder by animateColorAsState(
-                    targetValue = when {
-                        state.voiceCallMuted && dark -> Color(0xFFFBBF24).copy(alpha = 0.55f)
-                        state.voiceCallMuted && !dark -> Color(0xFFF59E0B).copy(alpha = 0.45f)
-                        else -> pillBorder
-                    },
-                    animationSpec = tween(200),
-                    label = "vc-mute-border",
-                )
-                val muteTint = when {
-                    state.voiceCallMuted && dark -> Color(0xFFFDE68A)
-                    state.voiceCallMuted && !dark -> Color(0xFFB45309)
-                    else -> titleColor
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
                     Surface(
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(58.dp)
                             .scale(muteScale.value)
                             .clip(CircleShape)
                             .clickable { state.toggleVoiceCallMute() },
                         shape = CircleShape,
                         color = muteBg,
-                        border = BorderStroke(1.dp, muteBorder),
-                        shadowElevation = if (dark) 0.dp else 2.dp,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -764,44 +631,25 @@ fun VoiceCallOverlay(
                             }
                         }
                     }
-                    Text(
-                        text = if (state.voiceCallMuted) "取消静音" else "静音",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.voiceCallMuted) muteTint else subColor,
+
+                    // Center: Morphing borderless circle — Transcript (chat) when listening, Stop (interrupt) when AI active
+                    val canInterrupt = phase == VoiceCallPhase.Speaking || phase == VoiceCallPhase.Thinking
+                    val midBg by animateColorAsState(
+                        targetValue = if (canInterrupt) invertedBg else tonalSurface,
+                        animationSpec = tween(220),
+                        label = "vc-mid-bg",
                     )
-                }
+                    val midTint by animateColorAsState(
+                        targetValue = if (canInterrupt) invertedFg else titleColor,
+                        animationSpec = tween(220),
+                        label = "vc-mid-tint",
+                    )
 
-                // Center: Dynamic capsule — 打断 (when thinking/speaking) or 看对话 (in-call transcript)
-                val canInterrupt = phase == VoiceCallPhase.Speaking || phase == VoiceCallPhase.Thinking
-                val midBg by animateColorAsState(
-                    targetValue = when {
-                        canInterrupt && dark -> phaseAccent.copy(alpha = 0.18f)
-                        canInterrupt && !dark -> phaseAccent.copy(alpha = 0.12f)
-                        else -> pillBg
-                    },
-                    animationSpec = tween(220),
-                    label = "vc-mid-bg",
-                )
-                val midBorder by animateColorAsState(
-                    targetValue = if (canInterrupt) phaseAccent.copy(alpha = 0.42f) else pillBorder,
-                    animationSpec = tween(220),
-                    label = "vc-mid-border",
-                )
-                val midContentColor = if (canInterrupt) {
-                    if (dark) Color.White else phaseAccent
-                } else {
-                    titleColor
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
                     Surface(
                         modifier = Modifier
-                            .height(46.dp)
+                            .size(58.dp)
                             .scale(midScale.value)
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CircleShape)
                             .clickable {
                                 if (canInterrupt) {
                                     state.interruptVoiceCall()
@@ -809,61 +657,36 @@ fun VoiceCallOverlay(
                                     showTranscriptSheet = true
                                 }
                             },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = midBg,
-                        border = BorderStroke(1.dp, midBorder),
-                        shadowElevation = if (dark || canInterrupt) 0.dp else 2.dp,
                     ) {
-                        AnimatedContent(
-                            targetState = canInterrupt,
-                            transitionSpec = {
-                                (fadeIn(tween(200)) + scaleIn(initialScale = 0.88f, animationSpec = tween(200))) togetherWith
-                                    (fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)))
-                            },
-                            label = "vc-mid-capsule",
-                        ) { interruptible ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 20.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AnimatedContent(
+                                targetState = canInterrupt,
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + scaleIn(initialScale = 0.78f, animationSpec = tween(200))) togetherWith
+                                        (fadeOut(tween(140)) + scaleOut(targetScale = 0.78f, animationSpec = tween(140)))
+                                },
+                                label = "vc-mid-icon",
+                            ) { interruptible ->
                                 Icon(
                                     painter = painterResource(if (interruptible) R.drawable.wm_stop else R.drawable.wm_chat),
-                                    contentDescription = if (interruptible) "打断" else "看对话",
-                                    modifier = Modifier.size(16.dp),
-                                    tint = midContentColor,
-                                )
-                                Text(
-                                    text = if (interruptible) "打断" else "看对话",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = midContentColor,
+                                    contentDescription = if (interruptible) "打断" else "对话记录",
+                                    modifier = Modifier.size(if (interruptible) 20.dp else 21.dp),
+                                    tint = midTint,
                                 )
                             }
                         }
                     }
-                    // Keep vertical alignment balanced with left/right labels
-                    Text(
-                        text = " ",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
 
-                // Right: Hang up
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                    // Right: Hang up (clean borderless crimson circle)
                     Surface(
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(58.dp)
                             .clip(CircleShape)
                             .clickable { state.endVoiceCall() },
                         shape = CircleShape,
                         color = hangupColor,
-                        shadowElevation = 6.dp,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -874,13 +697,7 @@ fun VoiceCallOverlay(
                             )
                         }
                     }
-                    Text(
-                        text = "挂断",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = hangupLabelColor,
-                    )
                 }
-            }
             }
         }
 
@@ -1244,12 +1061,12 @@ private fun VoiceCallSpeakerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetBg = if (dark) Color(0xFF101726) else Color(0xFFFAF8F3)
-    val cardBg = if (dark) Color.White.copy(alpha = 0.06f) else Color.White
-    val borderCol = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF161922).copy(alpha = 0.08f)
+    val sheetBg = if (dark) Color(0xFF0E131F) else Color(0xFFFAF8F3)
+    val trackBg = if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFFECE8DF)
+    val activeCard = if (dark) Color.White.copy(alpha = 0.12f) else Color.White
     val textMain = if (dark) Color(0xFFF8FAFC) else Color(0xFF161922)
-    val textSub = if (dark) Color(0xFF94A3B8) else Color(0xFF6B7280)
-    val accent = if (dark) Color(0xFF38BDF8) else Color(0xFF2563EB)
+    val textSub = if (dark) Color(0xFF8B98AD) else Color(0xFF6B7280)
+    val accent = if (dark) Color(0xFF7DD3FC) else Color(0xFF2563EB)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1261,59 +1078,68 @@ private fun VoiceCallSpeakerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 22.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = "语音音色与引擎",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = textMain,
-            )
-
-            // Engine switch row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val onlineSelected = state.voicePreferOnlineTts
+                Text(
+                    text = "选择音色",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textMain,
+                )
+
+                // Compact borderless segmented switch: 在线人声 / 纯离线
                 Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { state.updateVoicePreferOnlineTts(true) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (onlineSelected) accent.copy(alpha = if (dark) 0.22f else 0.12f) else cardBg,
-                    border = BorderStroke(1.dp, if (onlineSelected) accent else borderCol),
+                    shape = RoundedCornerShape(999.dp),
+                    color = trackBg,
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("超拟人人声", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = textMain)
-                        Text("联网自然人声 · 断网自动离线兜底", style = MaterialTheme.typography.labelSmall, color = textSub)
-                    }
-                }
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { state.updateVoicePreferOnlineTts(false) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (!onlineSelected) accent.copy(alpha = if (dark) 0.22f else 0.12f) else cardBg,
-                    border = BorderStroke(1.dp, if (!onlineSelected) accent else borderCol),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("纯离线语音", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = textMain)
-                        Text("本地 Kokoro 引擎 · 零流量零延迟", style = MaterialTheme.typography.labelSmall, color = textSub)
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        val onlineSelected = state.voicePreferOnlineTts
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { state.updateVoicePreferOnlineTts(true) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (onlineSelected) activeCard else Color.Transparent,
+                        ) {
+                            Text(
+                                text = "在线人声",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (onlineSelected) FontWeight.Medium else FontWeight.Normal,
+                                color = if (onlineSelected) textMain else textSub,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { state.updateVoicePreferOnlineTts(false) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (!onlineSelected) activeCard else Color.Transparent,
+                        ) {
+                            Text(
+                                text = "离线",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (!onlineSelected) FontWeight.Medium else FontWeight.Normal,
+                                color = if (!onlineSelected) textMain else textSub,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Speaker list
+            // Borderless tonal voice list
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (state.voicePreferOnlineTts) {
                     EDGE_VOICE_SPEAKERS.forEach { option ->
@@ -1321,28 +1147,36 @@ private fun VoiceCallSpeakerSheet(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     state.selectEdgeVoice(option.shortName)
                                     onDismiss()
                                 },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) accent.copy(alpha = if (dark) 0.18f else 0.10f) else cardBg,
-                            border = BorderStroke(1.dp, if (selected) accent else borderCol),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) activeCard else Color.Transparent,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = textMain,
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = textMain,
+                                    )
+                                    if (option.description.isNotBlank()) {
+                                        Text(
+                                            text = option.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = textSub,
+                                        )
+                                    }
+                                }
                                 if (selected) {
                                     Icon(
                                         painter = painterResource(R.drawable.wm_check),
@@ -1360,26 +1194,25 @@ private fun VoiceCallSpeakerSheet(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     state.selectLocalVoiceSpeaker(option.id)
                                     onDismiss()
                                 },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) accent.copy(alpha = if (dark) 0.18f else 0.10f) else cardBg,
-                            border = BorderStroke(1.dp, if (selected) accent else borderCol),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) activeCard else Color.Transparent,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
                                     text = option.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = textMain,
                                 )
                                 if (selected) {

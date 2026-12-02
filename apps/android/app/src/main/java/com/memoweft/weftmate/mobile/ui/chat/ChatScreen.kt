@@ -68,7 +68,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -97,6 +99,8 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     val expandedProgress = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -123,7 +127,19 @@ fun ChatScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().background(scheme.background)) {
-        ChatTopBar(state)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                },
+        ) {
+            ChatTopBar(state)
+        }
 
         if (state.chatError.isNotBlank()) {
             Surface(
@@ -152,7 +168,18 @@ fun ChatScreen(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                },
+        ) {
             when {
                 state.isLoadingChat && state.timeline.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1224,6 +1251,8 @@ private fun ChatComposerBar(
 
                 val haptic = LocalHapticFeedback.current
                 val density = LocalDensity.current
+                val focusManager = LocalFocusManager.current
+                val keyboardController = LocalSoftwareKeyboardController.current
                 val dragThresholdPx = with(density) { 48.dp.toPx() }
                 val touchSlopPx = with(density) { 18.dp.toPx() }
 
@@ -1231,56 +1260,6 @@ private fun ChatComposerBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 36.dp, max = 120.dp)
-                        .pointerInput(state.draft.isEmpty(), state.isRunning) {
-                            if (!state.draft.isEmpty() || state.isRunning) return@pointerInput
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                val downPos = down.position
-                                var cancelledBeforeLongPress = false
-                                val liftedEarly = withTimeoutOrNull(320L) {
-                                    while (true) {
-                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
-                                        if (!ch.pressed) {
-                                            return@withTimeoutOrNull true
-                                        }
-                                        val dist = (ch.position - downPos).getDistance()
-                                        if (dist > touchSlopPx) {
-                                            cancelledBeforeLongPress = true
-                                            return@withTimeoutOrNull true
-                                        }
-                                    }
-                                }
-                                if (liftedEarly != null || cancelledBeforeLongPress) {
-                                    return@awaitEachGesture
-                                }
-                                // Long-press activated -> morph into voice bar & track drag continuously
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                state.startVoiceBar()
-                                var currentZone = VoiceBarZone.Send
-                                while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    ch.consume()
-                                    if (!ch.pressed) {
-                                        state.finishVoiceBar()
-                                        break
-                                    }
-                                    val dx = ch.position.x - downPos.x
-                                    val dy = ch.position.y - downPos.y
-                                    val nextZone = when {
-                                        dy < -dragThresholdPx && dx < -dragThresholdPx * 0.55f -> VoiceBarZone.ToText
-                                        dy < -dragThresholdPx && dx > dragThresholdPx * 0.55f -> VoiceBarZone.Cancel
-                                        else -> VoiceBarZone.Send
-                                    }
-                                    if (nextZone != currentZone) {
-                                        currentZone = nextZone
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.updateVoiceBarZone(nextZone)
-                                    }
-                                }
-                            }
-                        }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -1289,7 +1268,7 @@ private fun ChatComposerBar(
                             text = if (state.approvalMode == ApprovalMode.Plan && isComputerChat) {
                                 "计划模式：描述目标，只分析规划不改文件…"
                             } else {
-                                "向 WeftMate 说说你的目标…（长按说话）"
+                                "向 WeftMate 说说你的目标…"
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -1441,18 +1420,74 @@ private fun ChatComposerBar(
                         }
                     }
 
+                    // Unified Voice Button: Tap = Full-Screen Voice Call, Hold = Voice Bar (zero paste conflict!)
                     Surface(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onVoiceInput),
+                            .pointerInput(state.isRunning) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downPos = down.position
+                                    down.consume()
+                                    var movedTooMuch = false
+                                    val liftedEarly = withTimeoutOrNull(240L) {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
+                                            ch.consume()
+                                            if (!ch.pressed) return@withTimeoutOrNull true
+                                            if ((ch.position - downPos).getDistance() > touchSlopPx) {
+                                                movedTooMuch = true
+                                                return@withTimeoutOrNull true
+                                            }
+                                        }
+                                    }
+                                    if (liftedEarly != null) {
+                                        if (!movedTooMuch) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onVoiceInput()
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    if (state.isRunning) return@awaitEachGesture
+                                    // Long-press on mic button -> Voice Bar (release to send, up-left to text, up-right cancel)
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    state.startVoiceBar()
+                                    var currentZone = VoiceBarZone.Send
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        ch.consume()
+                                        if (!ch.pressed) {
+                                            state.finishVoiceBar()
+                                            break
+                                        }
+                                        val dx = ch.position.x - downPos.x
+                                        val dy = ch.position.y - downPos.y
+                                        val nextZone = when {
+                                            dy < -dragThresholdPx && dx < -dragThresholdPx * 0.45f -> VoiceBarZone.ToText
+                                            dy < -dragThresholdPx && dx > dragThresholdPx * 0.45f -> VoiceBarZone.Cancel
+                                            else -> VoiceBarZone.Send
+                                        }
+                                        if (nextZone != currentZone) {
+                                            currentZone = nextZone
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            state.updateVoiceBarZone(nextZone)
+                                        }
+                                    }
+                                }
+                            },
                         shape = CircleShape,
                         color = scheme.secondaryContainer.copy(alpha = 0.75f),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 painter = painterResource(R.drawable.wm_mic),
-                                contentDescription = "实时语音通话",
+                                contentDescription = "轻点语音通话，长按发语音条",
                                 modifier = Modifier.size(18.dp),
                                 tint = scheme.secondary,
                             )

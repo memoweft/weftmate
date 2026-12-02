@@ -33,6 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.memoweft.weftmate.mobile.core.AppTab
@@ -66,9 +68,25 @@ fun WeftAppRoot(
     onShareDiagnostics: () -> Unit,
     onApplySystemBars: (Boolean, String) -> Unit,
 ) {
-    LaunchedEffect(state.isDark, state.appearanceMode, state.voiceCallActive, state.voiceCallDark) {
-        val effectiveDark = if (state.voiceCallActive) state.voiceCallDark else state.isDark
-        onApplySystemBars(effectiveDark, state.appearanceMode.key)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(state.isDark, state.appearanceMode) {
+        onApplySystemBars(state.isDark, state.appearanceMode.key)
+    }
+
+    // Dismiss IME cleanly whenever a drawer, overlay, sheet, or tab switch happens
+    LaunchedEffect(
+        state.drawerOpen,
+        state.voiceCallActive,
+        state.voiceBarActive,
+        state.currentTab,
+        state.showModelSheet,
+        state.showAddServiceSheet,
+        state.showConnectSheet,
+    ) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
     }
 
     WeftTheme(dark = state.isDark, fontSize = state.fontSize) {
