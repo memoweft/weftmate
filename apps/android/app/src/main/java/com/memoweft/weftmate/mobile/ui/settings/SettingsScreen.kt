@@ -217,6 +217,35 @@ fun SettingsScreen(
             // Group 3: Local Appearance & System
             SettingsGroupContainer(title = "通用") {
                 SettingsNavRow(
+                    iconRes = R.drawable.wm_mic,
+                    title = "本地离线语音模型",
+                    subtitle = when {
+                        state.voiceDownloadBusy -> state.voiceDownloadLabel.ifBlank { "正在下载…" }
+                        state.voicePackInstalled -> "已就绪（${state.voicePackSizeText.ifBlank { "离线可用" }}）· SenseVoice + Kokoro"
+                        else -> "未下载 · 点此在应用内下载（约 292 MB）"
+                    },
+                    onClick = { state.showVoiceDownloadDialog = true },
+                )
+                HorizontalDivider(color = scheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                SettingsNavRow(
+                    iconRes = R.drawable.wm_sync,
+                    title = "检查应用更新",
+                    subtitle = when {
+                        state.updateDownloadBusy -> state.updateDownloadLabel.ifBlank { "正在下载更新…" }
+                        state.updateCheckBusy -> "正在检查更新…"
+                        state.availableUpdate != null -> "发现新版本 v${state.availableUpdate!!.versionName} (#${state.availableUpdate!!.versionCode}) · 点此一键更新"
+                        else -> "当前 v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE}) · 点此检查"
+                    },
+                    onClick = {
+                        if (state.availableUpdate != null) {
+                            state.showUpdateDialog = true
+                        } else {
+                            state.checkAppUpdate(silent = false)
+                        }
+                    },
+                )
+                HorizontalDivider(color = scheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                SettingsNavRow(
                     iconRes = R.drawable.wm_palette,
                     title = "外观与阅读",
                     subtitle = "${state.appearanceMode.label} · ${state.fontSize.toInt()} sp",

@@ -3,6 +3,8 @@ package com.memoweft.weftmate.mobile.ui.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,13 +39,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,9 +61,17 @@ import androidx.compose.ui.unit.sp
 import com.memoweft.weftmate.mobile.R
 import com.memoweft.weftmate.mobile.core.AppTab
 import com.memoweft.weftmate.mobile.core.ChatConversation
+import com.memoweft.weftmate.mobile.core.HostProject
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import com.memoweft.weftmate.mobile.ui.components.WeftActionPill
 import com.memoweft.weftmate.mobile.ui.components.WeftStatusDot
+
+private data class DrawerProjectGroup(
+    val key: String,
+    val name: String,
+    val project: HostProject?,
+    val conversations: List<ChatConversation>,
+)
 
 @Composable
 fun ChatDrawerSheet(
@@ -61,10 +79,13 @@ fun ChatDrawerSheet(
     onClose: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var search by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("all") } // all, computer, phone
     var renameTarget by remember { mutableStateOf<ChatConversation?>(null) }
     var renameText by remember { mutableStateOf("") }
+    val collapsedProjects = remember { mutableStateMapOf<String, Boolean>() }
 
     val filtered = remember(state.conversations, search, filterMode) {
         state.conversations.filter { conv ->
@@ -75,18 +96,61 @@ fun ChatDrawerSheet(
             }
             val searchOk = search.isBlank() ||
                 conv.title.contains(search, ignoreCase = true) ||
-                conv.preview.contains(search, ignoreCase = true)
+                conv.preview.contains(search, ignoreCase = true) ||
+                conv.projectName.contains(search, ignoreCase = true)
             modeOk && searchOk
         }
     }
 
+    val (projectGroups, recentChats) = remember(filtered, state.projects, filterMode, search) {
+        val workConvs = filtered.filter { !it.isPhone && (it.projectId.isNotBlank() || it.productMode == "work") }
+        val plainConvs = filtered.filterNot { !it.isPhone && (it.projectId.isNotBlank() || it.productMode == "work") }
+
+        val groups = mutableListOf<DrawerProjectGroup>()
+        if (filterMode != "phone") {
+            val byKey = linkedMapOf<String, MutableList<ChatConversation>>()
+            val nameByKey = linkedMapOf<String, String>()
+            val projectByKey = linkedMapOf<String, HostProject>()
+
+            state.projects.filter { !it.revoked && it.id.isNotBlank() }.forEach { proj ->
+                projectByKey[proj.id] = proj
+                nameByKey[proj.id] = proj.name
+                byKey.getOrPut(proj.id) { mutableListOf() }
+            }
+            workConvs.forEach { conv ->
+                val key = conv.projectId.ifBlank { conv.projectName.ifBlank { "__unassigned__" } }
+                byKey.getOrPut(key) { mutableListOf() }.add(conv)
+                if (!nameByKey.containsKey(key)) {
+                    nameByKey[key] = conv.projectName.ifBlank { "工作项目" }
+                }
+            }
+            byKey.forEach { (key, list) ->
+                val name = nameByKey[key] ?: "项目"
+                val matchesSearch = search.isBlank() || list.isNotEmpty() || name.contains(search, ignoreCase = true)
+                if (matchesSearch && (list.isNotEmpty() || projectByKey.containsKey(key))) {
+                    groups += DrawerProjectGroup(
+                        key = key,
+                        name = name,
+                        project = projectByKey[key],
+                        conversations = list,
+                    )
+                }
+            }
+        }
+        groups to plainConvs
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Scrim
+        // Full-bleed edge-to-edge scrim covering status & navigation bars
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(scheme.scrim.copy(alpha = 0.42f))
-                .clickable(onClick = onClose),
+                .clickable {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onClose()
+                },
         )
 
         Surface(
@@ -94,13 +158,15 @@ fun ChatDrawerSheet(
                 .fillMaxHeight()
                 .width(312.dp),
             color = scheme.surface,
-            shape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
+            shape = RoundedCornerShape(0.dp),
             shadowElevation = 12.dp,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 // Top Search + New Chat row (ChatGPT / Claude mobile pattern)
                 Row(
@@ -176,7 +242,16 @@ fun ChatDrawerSheet(
                 Spacer(Modifier.height(14.dp))
 
                 // Agent Workspace Navigation Entries (replaces cluttered bottom 5-tab bar)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                    },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     DrawerModuleRow(
                         iconRes = R.drawable.wm_bell,
                         label = "动态",
@@ -213,33 +288,25 @@ fun ChatDrawerSheet(
                 HorizontalDivider(color = scheme.outlineVariant)
                 Spacer(Modifier.height(10.dp))
 
-                // Conversations header + mode filter
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "最近对话",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (state.connection.isComputerConnected || state.conversations.any { !it.isPhone }) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("all" to "全部", "computer" to "电脑", "phone" to "手机").forEach { (key, label) ->
-                                WeftActionPill(
-                                    label = label,
-                                    selected = filterMode == key,
-                                    onClick = { filterMode = key },
-                                )
-                            }
+                // Mode filter row
+                if (state.connection.isComputerConnected || state.conversations.any { !it.isPhone }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("all" to "全部", "computer" to "电脑", "phone" to "手机").forEach { (key, label) ->
+                            WeftActionPill(
+                                label = label,
+                                selected = filterMode == key,
+                                onClick = { filterMode = key },
+                            )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                if (filtered.isEmpty()) {
+                if (projectGroups.isEmpty() && recentChats.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
                             text = if (search.isBlank()) "还没有对话，点右上角 + 开始" else "没有匹配的对话",
@@ -249,24 +316,108 @@ fun ChatDrawerSheet(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                            },
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        items(filtered, key = { it.id }) { conv ->
-                            DrawerConversationRow(
-                                conv = conv,
-                                selected = state.activeConversation?.id == conv.id,
-                                onSelect = {
-                                    state.currentTab = AppTab.Chat
-                                    state.openConversation(conv)
-                                },
-                                onRename = {
-                                    renameTarget = conv
-                                    renameText = conv.title
-                                },
-                                onArchive = { state.archiveConversation(conv) },
-                                onDelete = { state.deleteConversation(conv) },
-                            )
+                        if (projectGroups.isNotEmpty()) {
+                            item(key = "__section_projects__") {
+                                Text(
+                                    text = "项目",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                            }
+                            projectGroups.forEach { group ->
+                                val collapsed = collapsedProjects[group.key] == true
+                                item(key = "__project_hdr_${group.key}__") {
+                                    DrawerProjectHeaderRow(
+                                        name = group.name,
+                                        count = group.conversations.size,
+                                        collapsed = collapsed,
+                                        canCreate = group.project != null && state.connection.isOnline,
+                                        onToggle = { collapsedProjects[group.key] = !collapsed },
+                                        onNewInProject = {
+                                            group.project?.let {
+                                                onClose()
+                                                state.startProjectWorkChat(it)
+                                            }
+                                        },
+                                    )
+                                }
+                                if (!collapsed) {
+                                    if (group.conversations.isEmpty()) {
+                                        item(key = "__project_empty_${group.key}__") {
+                                            Text(
+                                                text = "暂无工作对话，点右侧 + 新建",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                modifier = Modifier.padding(start = 32.dp, top = 2.dp, bottom = 6.dp),
+                                            )
+                                        }
+                                    } else {
+                                        items(group.conversations, key = { "proj-${group.key}-${it.id}" }) { conv ->
+                                            DrawerConversationRow(
+                                                conv = conv,
+                                                selected = state.activeConversation?.id == conv.id,
+                                                indented = true,
+                                                hideProjectPreview = true,
+                                                onSelect = {
+                                                    state.currentTab = AppTab.Chat
+                                                    state.openConversation(conv)
+                                                },
+                                                onRename = {
+                                                    renameTarget = conv
+                                                    renameText = conv.title
+                                                },
+                                                onArchive = { state.archiveConversation(conv) },
+                                                onDelete = { state.deleteConversation(conv) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (recentChats.isNotEmpty()) {
+                                item(key = "__section_divider__") {
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                            }
+                        }
+
+                        if (recentChats.isNotEmpty()) {
+                            item(key = "__section_recent__") {
+                                Text(
+                                    text = "最近对话",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                            }
+                            items(recentChats, key = { "chat-${it.id}" }) { conv ->
+                                DrawerConversationRow(
+                                    conv = conv,
+                                    selected = state.activeConversation?.id == conv.id,
+                                    onSelect = {
+                                        state.currentTab = AppTab.Chat
+                                        state.openConversation(conv)
+                                    },
+                                    onRename = {
+                                        renameTarget = conv
+                                        renameText = conv.title
+                                    },
+                                    onArchive = { state.archiveConversation(conv) },
+                                    onDelete = { state.deleteConversation(conv) },
+                                )
+                            }
                         }
                     }
                 }
@@ -438,9 +589,73 @@ private fun DrawerModuleRow(
 }
 
 @Composable
+private fun DrawerProjectHeaderRow(
+    name: String,
+    count: Int,
+    collapsed: Boolean,
+    canCreate: Boolean,
+    onToggle: () -> Unit,
+    onNewInProject: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.wm_down),
+            contentDescription = null,
+            modifier = Modifier
+                .size(14.dp)
+                .rotate(if (collapsed) -90f else 0f),
+            tint = scheme.onSurfaceVariant,
+        )
+        Icon(
+            painter = painterResource(R.drawable.wm_folder),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.secondary,
+        )
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (count > 0) {
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        if (canCreate) {
+            IconButton(onClick = onNewInProject, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.wm_plus),
+                    contentDescription = "在 $name 中新建对话",
+                    modifier = Modifier.size(15.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DrawerConversationRow(
     conv: ChatConversation,
     selected: Boolean,
+    indented: Boolean = false,
+    hideProjectPreview: Boolean = false,
     onSelect: () -> Unit,
     onRename: () -> Unit,
     onArchive: () -> Unit,
@@ -448,23 +663,27 @@ private fun DrawerConversationRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     var menuOpen by remember { mutableStateOf(false) }
+    val previewText = if (hideProjectPreview && conv.preview.startsWith("项目：")) "" else conv.preview
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(start = if (indented) 18.dp else 0.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) scheme.primaryContainer else scheme.surface)
             .clickable(onClick = onSelect)
-            .padding(start = 10.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            painter = painterResource(if (conv.isPhone) R.drawable.wm_phone else R.drawable.wm_pc),
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = if (selected) scheme.secondary else scheme.onSurfaceVariant,
-        )
+        if (!indented) {
+            Icon(
+                painter = painterResource(if (conv.isPhone) R.drawable.wm_phone else R.drawable.wm_pc),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (selected) scheme.secondary else scheme.onSurfaceVariant,
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = conv.title,
@@ -474,9 +693,9 @@ private fun DrawerConversationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (conv.preview.isNotBlank()) {
+            if (previewText.isNotBlank()) {
                 Text(
-                    text = conv.preview,
+                    text = previewText,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,

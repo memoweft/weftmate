@@ -72,7 +72,13 @@ export function createScheduleOperations(context) {
     const rows = await Promise.all(Object.entries(context.accountState(ownerId).sessions)
       .filter(([, row]) => row.origin === 'personal-remote' && !row.deleting)
       .map(async ([sessionId]) => {
-        const value = await context.backend.schedules({ sessionId, ownerId, action: notifications ? 'notifications' : 'list' });
+        let value;
+        try {
+          value = await context.backend.schedules({ sessionId, ownerId, action: notifications ? 'notifications' : 'list' });
+        } catch (error) {
+          if (error?.code === 'SESSION_UNAVAILABLE' || error?.code === 'NOT_FOUND') return [];
+          throw error;
+        }
         const live = context.accountState(ownerId);
         if (!live.sessions[sessionId] || live.sessions[sessionId].deleting || live.memoryCleanupPending) return [];
         return value.items.map(item => {

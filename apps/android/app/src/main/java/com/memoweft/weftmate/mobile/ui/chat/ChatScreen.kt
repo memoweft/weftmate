@@ -11,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -62,6 +65,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -73,8 +83,10 @@ import com.memoweft.weftmate.mobile.R
 import com.memoweft.weftmate.mobile.core.ApprovalItem
 import com.memoweft.weftmate.mobile.core.ApprovalMode
 import com.memoweft.weftmate.mobile.core.ChatTarget
+import com.memoweft.weftmate.mobile.core.HostProject
 import com.memoweft.weftmate.mobile.core.QuestionItem
 import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.VoiceBarZone
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import com.memoweft.weftmate.mobile.ui.components.WeftActionPill
 import com.memoweft.weftmate.mobile.ui.components.WeftMarkdown
@@ -88,6 +100,8 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     val expandedProgress = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -114,7 +128,19 @@ fun ChatScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().background(scheme.background)) {
-        ChatTopBar(state)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                },
+        ) {
+            ChatTopBar(state)
+        }
 
         if (state.chatError.isNotBlank()) {
             Surface(
@@ -139,11 +165,35 @@ fun ChatScreen(
                         color = scheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
+                    if (state.connection.isComputerConnected && !state.connection.isOnline) {
+                        TextButton(
+                            onClick = { state.retryComputerConnection() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "重试",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onErrorContainer,
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                },
+        ) {
             when {
                 state.isLoadingChat && state.timeline.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -196,7 +246,12 @@ fun ChatScreen(
                                 )
                                 is TimelineRow.ApprovalCard -> ApprovalActionCard(
                                     item = row.approval,
-                                    onDecide = { allow, scope -> state.decideApproval(row.approval, allow, scope) },
+                                    projects = state.projects,
+                                    activeProjectId = state.activeConversation?.projectId.orEmpty(),
+                                    onDecide = { allow, scope, workProjectId ->
+                                        state.decideApproval(row.approval, allow, scope, workProjectId)
+                                    },
+                                    onOpenWorkSession = { sid -> state.openWorkSessionById(sid) },
                                 )
                                 is TimelineRow.QuestionCard -> QuestionActionCard(
                                     item = row.question,
@@ -916,12 +971,25 @@ private fun ProgressGroupCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalActionCard(
     item: ApprovalItem,
-    onDecide: (Boolean, String?) -> Unit,
+    projects: List<HostProject>,
+    activeProjectId: String,
+    onDecide: (Boolean, String?, String?) -> Unit,
+    onOpenWorkSession: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val availableProjects = remember(projects) { projects.filter { !it.revoked && it.id.isNotBlank() } }
+    var selectedProjectId by remember(item.id, availableProjects, activeProjectId) {
+        mutableStateOf(
+            item.workProjectId.takeIf { id -> availableProjects.any { it.id == id } }
+                ?: activeProjectId.takeIf { id -> availableProjects.any { it.id == id } }
+                ?: availableProjects.firstOrNull()?.id.orEmpty(),
+        )
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -931,7 +999,7 @@ private fun ApprovalActionCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    painter = painterResource(R.drawable.wm_shield),
+                    painter = painterResource(if (item.isWorkSwitch) R.drawable.wm_folder else R.drawable.wm_shield),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = scheme.secondary,
@@ -954,27 +1022,99 @@ private fun ApprovalActionCard(
                 )
             }
             if (item.status == "pending") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onDecide(true, "once") }, shape = RoundedCornerShape(10.dp)) {
-                        Text("允许一次")
+                if (item.isWorkSwitch) {
+                    if (availableProjects.isNotEmpty()) {
+                        Text(
+                            text = "选择电脑工作目录：",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            availableProjects.forEach { proj ->
+                                val selected = proj.id == selectedProjectId
+                                WeftActionPill(
+                                    label = proj.name,
+                                    iconRes = R.drawable.wm_folder,
+                                    selected = selected,
+                                    onClick = { selectedProjectId = proj.id },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "电脑端还没有添加项目目录，请先在电脑端添加后再切换。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error,
+                        )
                     }
-                    OutlinedButton(onClick = { onDecide(true, "conversation-category") }, shape = RoundedCornerShape(10.dp)) {
-                        Text("本对话同类放行")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onDecide(true, "once", selectedProjectId) },
+                            enabled = selectedProjectId.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("切换并继续")
+                        }
+                        OutlinedButton(
+                            onClick = { onDecide(false, null, null) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("留在对话")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { onDecide(false, null) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("拒绝")
+                        Button(onClick = { onDecide(true, "once", null) }, shape = RoundedCornerShape(10.dp)) {
+                            Text("允许一次")
+                        }
+                        if (item.canConversationCategory) {
+                            OutlinedButton(
+                                onClick = { onDecide(true, "conversation-category", null) },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("本对话同类放行")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onDecide(false, null, null) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                        ) {
+                            Text("拒绝")
+                        }
                     }
                 }
             } else {
-                Text(
-                    text = if (item.outcome == "rejected") "已拒绝" else "已处理，等待电脑确认",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = when {
+                            item.outcome == "rejected" -> if (item.isWorkSwitch) "已留在对话" else "已拒绝"
+                            item.status == "unavailable" -> "该确认已失效"
+                            item.isWorkSwitch -> "已切换到工作模式"
+                            else -> "已处理，等待电脑确认"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    if (item.isWorkSwitch && item.outcome != "rejected" && item.workSessionId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenWorkSession(item.workSessionId) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("打开工作对话", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1122,6 +1262,13 @@ private fun ChatComposerBar(
                         }
                     }
                 }
+
+                val haptic = LocalHapticFeedback.current
+                val density = LocalDensity.current
+                val focusManager = LocalFocusManager.current
+                val keyboardController = LocalSoftwareKeyboardController.current
+                val dragThresholdPx = with(density) { 48.dp.toPx() }
+                val touchSlopPx = with(density) { 18.dp.toPx() }
 
                 Box(
                     modifier = Modifier
@@ -1287,13 +1434,78 @@ private fun ChatComposerBar(
                         }
                     }
 
-                    IconButton(onClick = onVoiceInput, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            painter = painterResource(R.drawable.wm_mic),
-                            contentDescription = "语音输入",
-                            modifier = Modifier.size(19.dp),
-                            tint = scheme.onSurfaceVariant,
-                        )
+                    // Unified Voice Button: Tap = Full-Screen Voice Call, Hold = Voice Bar (zero paste conflict!)
+                    Surface(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .pointerInput(state.isRunning) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downPos = down.position
+                                    down.consume()
+                                    var movedTooMuch = false
+                                    val liftedEarly = withTimeoutOrNull(240L) {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
+                                            ch.consume()
+                                            if (!ch.pressed) return@withTimeoutOrNull true
+                                            if ((ch.position - downPos).getDistance() > touchSlopPx) {
+                                                movedTooMuch = true
+                                                return@withTimeoutOrNull true
+                                            }
+                                        }
+                                    }
+                                    if (liftedEarly != null) {
+                                        if (!movedTooMuch) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onVoiceInput()
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    if (state.isRunning) return@awaitEachGesture
+                                    // Long-press on mic button -> Voice Bar (release to send, up-left to text, up-right cancel)
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    state.startVoiceBar()
+                                    var currentZone = VoiceBarZone.Send
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        ch.consume()
+                                        if (!ch.pressed) {
+                                            state.finishVoiceBar()
+                                            break
+                                        }
+                                        val dx = ch.position.x - downPos.x
+                                        val dy = ch.position.y - downPos.y
+                                        val nextZone = when {
+                                            dy < -dragThresholdPx && dx < -dragThresholdPx * 0.45f -> VoiceBarZone.ToText
+                                            dy < -dragThresholdPx && dx > dragThresholdPx * 0.45f -> VoiceBarZone.Cancel
+                                            else -> VoiceBarZone.Send
+                                        }
+                                        if (nextZone != currentZone) {
+                                            currentZone = nextZone
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            state.updateVoiceBarZone(nextZone)
+                                        }
+                                    }
+                                }
+                            },
+                        shape = CircleShape,
+                        color = scheme.secondaryContainer.copy(alpha = 0.75f),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.wm_mic),
+                                contentDescription = "轻点语音通话，长按发语音条",
+                                modifier = Modifier.size(18.dp),
+                                tint = scheme.secondary,
+                            )
+                        }
                     }
 
                     val activeAction = state.isRunning || canSend

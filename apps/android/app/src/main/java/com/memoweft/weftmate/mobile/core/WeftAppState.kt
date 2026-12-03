@@ -3,20 +3,26 @@ package com.memoweft.weftmate.mobile.core
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.memoweft.weftmate.mobile.ActivityNotificationPolicy
+import com.memoweft.weftmate.mobile.ActivityNotifications
 import com.memoweft.weftmate.mobile.ApiFailure
 import com.memoweft.weftmate.mobile.AttachmentStore
+import com.memoweft.weftmate.mobile.BuildConfig
 import com.memoweft.weftmate.mobile.ChatAttachment
 import com.memoweft.weftmate.mobile.Endpoints
 import com.memoweft.weftmate.mobile.HostIdentity
 import com.memoweft.weftmate.mobile.LocalStore
 import com.memoweft.weftmate.mobile.ModelCancelled
 import com.memoweft.weftmate.mobile.ModelNotCompleted
+import com.memoweft.weftmate.mobile.NotificationWorker
 import com.memoweft.weftmate.mobile.PersonalApi
 import com.memoweft.weftmate.mobile.RunDiagnostics
 import com.memoweft.weftmate.mobile.SecureSettings
@@ -24,14 +30,17 @@ import com.memoweft.weftmate.mobile.resolvedAppearanceDark
 import com.memoweft.weftmate.mobile.systemAppearanceDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Stable
 class WeftAppState(
@@ -47,6 +56,8 @@ class WeftAppState(
     private val hostEngine = HostEngine(api, secrets)
     private val cloudAuthEngine = CloudAuthEngine(secrets, api)
     private val hostTimeline = HostTimelineBuffer()
+    private val localVoiceEngine = LocalVoiceEngine(context, scope)
+    private val appUpdateEngine = AppUpdateEngine(context)
 
     // Navigation & Theme
     var currentTab by mutableStateOf(AppTab.Chat)
@@ -63,6 +74,109 @@ class WeftAppState(
     var showAddServiceSheet by mutableStateOf(false)
     var noticeMessage by mutableStateOf<String?>(null)
         private set
+
+    // Local Voice Bar (Hold-to-Talk) & Full-Screen Voice Call
+    var voiceBarActive by mutableStateOf(false)
+        private set
+    var voiceBarZone by mutableStateOf(VoiceBarZone.Send)
+        private set
+    var voiceBarTranscript by mutableStateOf("")
+        private set
+    var voiceBarBusy by mutableStateOf(false)
+        private set
+    var voiceAmplitude by mutableFloatStateOf(0f)
+        private set
+
+    var voiceCallActive by mutableStateOf(false)
+        private set
+    var voiceCallPhase by mutableStateOf(VoiceCallPhase.Loading)
+        private set
+    var voiceCallMuted by mutableStateOf(false)
+        private set
+    var voiceInterruptTick by mutableIntStateOf(0)
+        private set
+    var voiceCallUserSubtitle by mutableStateOf("")
+        private set
+    var voiceCallAiSubtitle by mutableStateOf("")
+        private set
+    var voiceCallSpeakProgress by mutableFloatStateOf(0f)
+        private set
+    var voiceSpeakerId by mutableStateOf(LOCAL_VOICE_SPEAKERS.first().id)
+        private set
+    var voiceTtsMode by mutableStateOf(VoiceTtsMode.fromKey(prefs.voiceTtsMode()))
+        private set
+    val voicePreferOnlineTts: Boolean
+        get() = voiceTtsMode != VoiceTtsMode.Offline
+    var edgeVoiceShortName by mutableStateOf(EDGE_VOICE_SPEAKERS.first().id)
+        private set
+    var voiceCloneUrl by mutableStateOf(prefs.voiceCloneUrl(BuildConfig.DEFAULT_VOICE_CLONE_URL))
+        private set
+    var voiceCloneToken by mutableStateOf(prefs.voiceCloneToken(BuildConfig.DEFAULT_VOICE_CLONE_TOKEN))
+        private set
+    var clonedVoices by mutableStateOf<List<ClonedVoiceItem>>(emptyList())
+        private set
+    var selectedClonedVoiceId by mutableStateOf(prefs.clonedVoiceId())
+        private set
+    var voiceCloneBusy by mutableStateOf(false)
+        private set
+    var voiceCloneStatusText by mutableStateOf("")
+        private set
+    var voiceSampleRecording by mutableStateOf(false)
+        private set
+    var voiceSampleElapsedSec by mutableFloatStateOf(0f)
+        private set
+    var pendingVoiceImportFileName by mutableStateOf("")
+        private set
+    var pendingVoiceImportBytes by mutableStateOf<ByteArray?>(null)
+        private set
+    var showVoiceImportDialog by mutableStateOf(false)
+    val voiceSpeakerLabel: String
+        get() = when (voiceTtsMode) {
+            VoiceTtsMode.Cloned -> clonedVoices.firstOrNull { it.id == selectedClonedVoiceId }?.name
+                ?: EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName }?.label
+                ?: "晓伊 · 灵动"
+            VoiceTtsMode.Online -> EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }?.label
+                ?: "晓伊 · 灵动"
+            VoiceTtsMode.Offline -> LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
+        }
+    val voiceSpeakerShortLabel: String
+        get() = voiceSpeakerLabel.substringBefore(" · ").trim().ifBlank { voiceSpeakerLabel }
+
+    var voicePackInstalled by mutableStateOf(false)
+        private set
+    var voicePackSizeText by mutableStateOf("")
+        private set
+    var showVoiceDownloadDialog by mutableStateOf(false)
+    var voiceDownloadBusy by mutableStateOf(false)
+        private set
+    var voiceDownloadProgress by mutableFloatStateOf(0f)
+        private set
+    var voiceDownloadLabel by mutableStateOf("")
+        private set
+    var voiceDownloadError by mutableStateOf("")
+        private set
+    private var voiceDownloadJob: Job? = null
+    private var pendingVoiceModeAfterDownload: String? = null
+
+    // In-App Self-Update (served from official WeftMate HTTPS update channel)
+    var availableUpdate by mutableStateOf<AppUpdateManifest?>(null)
+        private set
+    var showUpdateDialog by mutableStateOf(false)
+    var updateCheckBusy by mutableStateOf(false)
+        private set
+    var updateDownloadBusy by mutableStateOf(false)
+        private set
+    var updateDownloadProgress by mutableFloatStateOf(0f)
+        private set
+    var updateDownloadLabel by mutableStateOf("")
+        private set
+    var updateError by mutableStateOf("")
+        private set
+    var downloadedUpdateApk by mutableStateOf<java.io.File?>(null)
+        private set
+    private var updateDownloadJob: Job? = null
+    private var updateDownloadCancelled = false
+    private var dismissedUpdateKey = ""
 
     // Host Settings Sub-page States
     var settingsLoading by mutableStateOf(false)
@@ -172,7 +286,14 @@ class WeftAppState(
     private var activeHost: HostIdentity? = null
     private var phoneOwnerKey: String = ""
     private var hostPollJob: Job? = null
+    private val hostPollWake = Channel<Unit>(Channel.CONFLATED)
+    private var notificationPollJob: Job? = null
     private var sendJob: Job? = null
+    private var pendingNotificationIntent: Intent? = null
+    private var voiceReplyWatchJob: Job? = null
+    var onRequestNotificationPermission: (() -> Unit)? = null
+    var onRequestRecordAudioPermission: ((() -> Unit) -> Unit)? = null
+    var onPickVoiceAudio: (() -> Unit)? = null
     private var hostCursor = ""
     private var hostOlderCursor = ""
     private var hostLiveRevision = 0L
@@ -216,6 +337,11 @@ class WeftAppState(
 
     fun bootstrap() {
         scope.launch {
+            refreshVoicePackStatus()
+            launch { checkAppUpdate(silent = true) }
+            if (voiceCloneUrl.isNotBlank()) {
+                launch { refreshClonedVoices(silent = true) }
+            }
             val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
             cloudSession = cloudAuthEngine.savedCloudSession()
             if (cloudSession != null) {
@@ -247,6 +373,9 @@ class WeftAppState(
 
     private suspend fun enterPhoneLocalMode() {
         hostPollJob?.cancel()
+        notificationPollJob?.cancel()
+        notificationPollJob = null
+        NotificationWorker.cancel(context)
         hostEngine.cancelPoll()
         activeHost = null
         chatTarget = ChatTarget.Phone
@@ -296,6 +425,10 @@ class WeftAppState(
 
         // Switching to Computer target
         if (connection.isComputerConnected && activeHost != null) {
+            if (!connection.isOnline) {
+                retryComputerConnection()
+                return
+            }
             if (chatTarget == ChatTarget.Computer && activeConversation?.isPhone != true) return
             phoneEngine.stopActiveReply()
             isRunning = false
@@ -385,6 +518,20 @@ class WeftAppState(
 
     // ---- Computer Host Mode ----
 
+    fun retryComputerConnection() {
+        val host = activeHost ?: return
+        if (isLoadingChat) return
+        scope.launch {
+            refreshHostSession(host)
+        }
+    }
+
+    fun onAppResumed() {
+        if (chatTarget == ChatTarget.Computer && activeHost != null && !connection.isOnline && !isLoadingChat) {
+            retryComputerConnection()
+        }
+    }
+
     private suspend fun refreshHostSession(host: HostIdentity, allowCloudRefresh: Boolean = true) {
         isLoadingChat = true
         chatError = ""
@@ -429,6 +576,11 @@ class WeftAppState(
                 timeline = emptyList()
             }
             refreshSecondaryTabs()
+            startNotificationSync(host)
+            pendingNotificationIntent?.let { pending ->
+                pendingNotificationIntent = null
+                handleNotificationIntent(pending)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFailure) {
@@ -483,9 +635,7 @@ class WeftAppState(
         } else {
             val host = activeHost ?: return
             chatTarget = ChatTarget.Computer
-            if (hostModels.isNotEmpty()) {
-                selectedModel = hostModels.firstOrNull { it.selected } ?: hostModels.first()
-            }
+            syncSelectedHostModelForProfile(conv.selectedModelProfileId)
             approvalMode = prefs.approvalMode(connection.ownerKey, conv.id)
             hostTimeline.reset()
             hostCursor = ""
@@ -579,8 +729,18 @@ class WeftAppState(
                 approvalMode = meta?.approvalMode ?: page.approvalMode
                 val resolvedSession = meta?.sessionId?.ifBlank { null }
                     ?: page.sessionId.ifBlank { conv.sessionId }
-                if (resolvedSession != conv.sessionId) {
-                    activeConversation = conv.copy(sessionId = resolvedSession)
+                val resolvedModelProfile = meta?.selectedModelProfileId?.ifBlank { null }
+                    ?: conv.selectedModelProfileId
+                if (resolvedSession != conv.sessionId || resolvedModelProfile != conv.selectedModelProfileId) {
+                    val updatedConv = conv.copy(
+                        sessionId = resolvedSession,
+                        selectedModelProfileId = resolvedModelProfile,
+                    )
+                    activeConversation = updatedConv
+                    conversations = conversations.map { if (it.id == conv.id) updatedConv else it }
+                }
+                if (resolvedModelProfile.isNotBlank()) {
+                    syncSelectedHostModelForProfile(resolvedModelProfile)
                 }
                 // Project events off the main thread and render immediately without waiting for approvals/questions
                 val initialProjected = withContext(Dispatchers.Default) {
@@ -612,17 +772,28 @@ class WeftAppState(
             } catch (e: Exception) {
                 if (!isActive || activeConversation?.id != conv.id) return@launch
                 chatError = friendlyError(e)
-                connection = connection.copy(isOnline = false)
+                if (e !is IllegalArgumentException) {
+                    connection = connection.copy(isOnline = false)
+                }
                 return@launch
             } finally {
                 isLoadingChat = false
             }
 
-            // Live change polling loop: zero main-thread JSON work, zero redundant approval/question requests
+            // Live change polling loop: instant wake-on-send, publish deltas BEFORE secondary meta/approval fetches
             while (isActive && activeConversation?.id == conv.id) {
                 try {
                     val waitMs = if (activeReplyWait) 15_000 else 0
-                    if (waitMs == 0) delay(if (isRunning || awaitingHostReply || pendingOptimisticRow != null) 650 else 2500)
+                    if (waitMs == 0) {
+                        val activeBusy = isRunning || awaitingHostReply || pendingOptimisticRow != null
+                        val sleepMs = when {
+                            activeBusy && voiceCallActive -> 200L
+                            activeBusy -> 450L
+                            else -> 2500L
+                        }
+                        // Wake immediately if sendToHost submits a new message while idle
+                        withTimeoutOrNull(sleepMs) { hostPollWake.receive() }
+                    }
                     val prevLiveRev = hostLiveRevision
                     val next = if (hostCursor.isNotBlank()) {
                         hostEngine.pollChatChanges(host, conv.id, hostCursor, hostLiveRevision, waitMs)
@@ -632,29 +803,48 @@ class WeftAppState(
                     if (next.cursor.isNotBlank()) hostCursor = next.cursor
                     val liveChanged = next.liveRevision != prevLiveRev
                     if (next.liveRevision >= hostLiveRevision) hostLiveRevision = next.liveRevision
-                    val shouldCheckMeta = next.hasDurableDelta || liveChanged || lastKnownHostRunning || awaitingHostReply
-                    val sid = next.sessionId.ifBlank { activeConversation?.sessionId.orEmpty() }
-                    val meta = if (shouldCheckMeta) hostEngine.fetchChatMeta(host, conv.id) else null
-                    val hostRunningNow = (meta?.running ?: lastKnownHostRunning) || next.running
-                    val runningChanged = hostRunningNow != lastKnownHostRunning
-                    lastKnownHostRunning = hostRunningNow
-                    val anythingChanged = next.hasDurableDelta || liveChanged || runningChanged
 
-                    if (anythingChanged) {
-                        if (sid.isNotBlank() && (next.hasDurableDelta || runningChanged || cachedApprovals.isNotEmpty() || cachedQuestions.isNotEmpty())) {
-                            val (approvals, questions) = coroutineScope {
-                                val a = async { hostEngine.loadApprovals(host, sid) }
-                                val q = async { hostEngine.loadQuestions(host, sid) }
-                                a.await() to q.await()
-                            }
-                            cachedApprovals = approvals
-                            cachedQuestions = questions
-                        }
+                    // 1) Publish timeline delta IMMEDIATELY so chat & voice TTS get text with 0 extra roundtrips
+                    if (next.hasDurableDelta || liveChanged) {
+                        val immediateRunning = next.running || lastKnownHostRunning
                         val projected = withContext(Dispatchers.Default) {
                             hostTimeline.merge(next.raw)
-                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = immediateRunning)
                         }
                         publishTimeline(conv.id, mergeOptimistic(projected))
+                    }
+
+                    // 2) Only fetch secondary metadata/approvals when durable changes landed or idle-checking completion
+                    val shouldCheckMeta = next.hasDurableDelta || (!liveChanged && (lastKnownHostRunning || awaitingHostReply))
+                    val sid = next.sessionId.ifBlank { activeConversation?.sessionId.orEmpty() }
+                    val meta = if (shouldCheckMeta) hostEngine.fetchChatMeta(host, conv.id) else null
+                    val hostRunningNow = if (liveChanged && next.running) {
+                        true
+                    } else {
+                        (meta?.running ?: lastKnownHostRunning) || next.running
+                    }
+                    val runningChanged = hostRunningNow != lastKnownHostRunning
+                    lastKnownHostRunning = hostRunningNow
+
+                    if (sid.isNotBlank() && (next.hasDurableDelta || runningChanged || cachedApprovals.isNotEmpty() || cachedQuestions.isNotEmpty())) {
+                        val (approvals, questions) = coroutineScope {
+                            val a = async { hostEngine.loadApprovals(host, sid) }
+                            val q = async { hostEngine.loadQuestions(host, sid) }
+                            a.await() to q.await()
+                        }
+                        if (approvals != cachedApprovals || questions != cachedQuestions || runningChanged) {
+                            cachedApprovals = approvals
+                            cachedQuestions = questions
+                            val updated = withContext(Dispatchers.Default) {
+                                hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                            }
+                            publishTimeline(conv.id, mergeOptimistic(updated))
+                        }
+                    } else if (runningChanged) {
+                        val updated = withContext(Dispatchers.Default) {
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(updated))
                     }
                     isRunning = hostRunningNow || awaitingHostReply || pendingOptimisticRow != null
                     if (meta != null) {
@@ -865,15 +1055,19 @@ class WeftAppState(
                         activeConversation = resolvedConv
                         conversations = conversations.map { if (it.id == resolvedConv.id) resolvedConv else it }
                     }
-                    val page = hostEngine.loadChatEvents(host, resolvedConv.id)
-                    if (page.cursor.isNotBlank()) hostCursor = page.cursor
-                    if (page.liveRevision >= hostLiveRevision) hostLiveRevision = page.liveRevision
-                    val projected = withContext(Dispatchers.Default) {
-                        hostTimeline.merge(page.raw)
-                        hostTimeline.project(cachedApprovals, cachedQuestions)
+                    // Wake the live polling loop immediately instead of blocking on a full 120-event reload
+                    hostPollWake.trySend(Unit)
+                    if (hostCursor.isBlank()) {
+                        val page = hostEngine.loadChatEvents(host, resolvedConv.id)
+                        if (page.cursor.isNotBlank()) hostCursor = page.cursor
+                        if (page.liveRevision >= hostLiveRevision) hostLiveRevision = page.liveRevision
+                        val projected = withContext(Dispatchers.Default) {
+                            hostTimeline.merge(page.raw)
+                            hostTimeline.project(cachedApprovals, cachedQuestions)
+                        }
+                        publishTimeline(resolvedConv.id, mergeOptimistic(projected))
+                        isRunning = page.running || awaitingHostReply || pendingOptimisticRow != null
                     }
-                    publishTimeline(resolvedConv.id, mergeOptimistic(projected))
-                    isRunning = page.running || awaitingHostReply || pendingOptimisticRow != null
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1056,14 +1250,84 @@ class WeftAppState(
         setHostApprovalMode(next)
     }
 
-    fun decideApproval(item: ApprovalItem, allow: Boolean, scopeValue: String? = null) {
+    fun decideApproval(
+        item: ApprovalItem,
+        allow: Boolean,
+        scopeValue: String? = null,
+        workProjectId: String? = null,
+    ) {
         val host = activeHost ?: return
         scope.launch {
             try {
-                hostEngine.decideApproval(host, item.sessionId, item.id, allow, scopeValue)
+                val effectiveProjectId = if (item.isWorkSwitch && allow) {
+                    workProjectId?.takeIf { it.isNotBlank() }
+                        ?: activeConversation?.projectId?.takeIf { it.isNotBlank() }
+                        ?: projects.firstOrNull { !it.revoked }?.id
+                } else {
+                    null
+                }
+                if (item.isWorkSwitch && allow && effectiveProjectId.isNullOrBlank()) {
+                    showNotice("请先在电脑端添加一个项目目录，再切换到工作模式。")
+                    return@launch
+                }
+                val effectiveScope = if (item.isWorkSwitch) {
+                    if (allow) "once" else null
+                } else {
+                    scopeValue
+                }
+                val receipt = hostEngine.decideApproval(
+                    host = host,
+                    sessionId = item.sessionId,
+                    approvalId = item.id,
+                    allow = allow,
+                    scope = effectiveScope,
+                    workProjectId = effectiveProjectId,
+                )
+                val workSessionId = receipt.optJSONObject("approval")
+                    ?.optString("workSessionId")
+                    ?.takeUnless { it == "null" }
+                    ?.trim()
+                    .orEmpty()
+                if (item.isWorkSwitch && allow && workSessionId.isNotBlank()) {
+                    val chosenProject = projects.firstOrNull { it.id == effectiveProjectId }
+                    showNotice("已切换到工作模式，正在打开工作对话…")
+                    openWorkSessionById(workSessionId, fallbackProject = chosenProject)
+                    return@launch
+                }
                 showNotice(if (allow) "已批准操作" else "已拒绝操作")
+                val conv = activeConversation
+                if (conv != null && !conv.isPhone && item.sessionId.isNotBlank()) {
+                    val refreshed = runCatching { hostEngine.loadApprovals(host, item.sessionId) }.getOrNull()
+                    if (refreshed != null) {
+                        cachedApprovals = refreshed
+                        val projected = withContext(Dispatchers.Default) {
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = isRunning)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(projected))
+                    }
+                }
             } catch (e: Exception) {
                 showNotice("操作确认失败：${friendlyError(e)}")
+            }
+        }
+    }
+
+    fun openWorkSessionById(sessionId: String, fallbackProject: HostProject? = null) {
+        val host = activeHost ?: return
+        val sid = sessionId.trim()
+        if (sid.isBlank()) return
+        scope.launch {
+            try {
+                val conv = hostEngine.resolveConversationForSession(
+                    host = host,
+                    sessionId = sid,
+                    fallbackTitle = fallbackProject?.name ?: "工作对话",
+                    fallbackProject = fallbackProject,
+                )
+                conversations = listOf(conv) + conversations.filterNot { it.id == conv.id || it.sessionId == sid }
+                openConversation(conv)
+            } catch (e: Exception) {
+                showNotice("打开工作对话失败：${friendlyError(e)}")
             }
         }
     }
@@ -1136,6 +1400,758 @@ class WeftAppState(
         draft = if (draft.isBlank()) clean else "$draft $clean"
     }
 
+    fun refreshVoicePackStatus() {
+        scope.launch {
+            val (ready, bytes) = withContext(Dispatchers.IO) {
+                localVoiceEngine.isVoicePackReady() to localVoiceEngine.installedPackBytes()
+            }
+            voicePackInstalled = ready
+            voicePackSizeText = if (bytes > 0L) {
+                String.format("%.0f MB", bytes / (1024f * 1024f))
+            } else if (ready) {
+                "已内置"
+            } else {
+                ""
+            }
+        }
+    }
+
+    fun startVoicePackDownload() {
+        if (voiceDownloadBusy) return
+        if (!localVoiceEngine.isEngineAvailable()) {
+            voiceDownloadError = "当前安装包未包含 sherpa-onnx 离线语音引擎。"
+            return
+        }
+        voiceDownloadBusy = true
+        voiceDownloadError = ""
+        voiceDownloadProgress = 0f
+        voiceDownloadLabel = "正在连接下载服务器…"
+        voiceDownloadJob = scope.launch {
+            try {
+                localVoiceEngine.downloadVoicePack { frac, label ->
+                    voiceDownloadProgress = frac
+                    voiceDownloadLabel = label
+                }
+                voiceDownloadBusy = false
+                refreshVoicePackStatus()
+                voicePackInstalled = true
+                showVoiceDownloadDialog = false
+                showNotice("离线语音模型已下载并就绪")
+                val pending = pendingVoiceModeAfterDownload
+                pendingVoiceModeAfterDownload = null
+                if (pending == "call") {
+                    startVoiceCall()
+                }
+            } catch (e: CancellationException) {
+                voiceDownloadBusy = false
+                voiceDownloadLabel = ""
+                voiceDownloadProgress = 0f
+                showNotice("已取消下载")
+            } catch (e: Exception) {
+                voiceDownloadBusy = false
+                voiceDownloadError = "下载失败：${friendlyError(e)}"
+            }
+        }
+    }
+
+    fun cancelVoicePackDownload() {
+        localVoiceEngine.cancelDownload()
+        voiceDownloadJob?.cancel()
+        voiceDownloadJob = null
+        voiceDownloadBusy = false
+        voiceDownloadProgress = 0f
+        voiceDownloadLabel = ""
+    }
+
+    fun deleteLocalVoicePack() {
+        if (voiceDownloadBusy) return
+        scope.launch {
+            withContext(Dispatchers.IO) { localVoiceEngine.deleteDownloadedModels() }
+            refreshVoicePackStatus()
+            showNotice("已清理本地语音模型缓存")
+        }
+    }
+
+    fun startVoiceBar() {
+        if (!voicePackInstalled && !localVoiceEngine.isVoicePackReady()) {
+            pendingVoiceModeAfterDownload = "bar"
+            voiceDownloadError = ""
+            showVoiceDownloadDialog = true
+            return
+        }
+        val launch = {
+            if (!voiceCallActive) {
+                voiceBarActive = true
+                voiceBarBusy = false
+                voiceBarZone = VoiceBarZone.Send
+                voiceBarTranscript = ""
+                voiceAmplitude = 0f
+                localVoiceEngine.startVoiceBarRecording(
+                    onAmplitude = { amp -> if (voiceBarActive) voiceAmplitude = amp },
+                    onPartialText = { txt -> if (voiceBarActive) voiceBarTranscript = txt },
+                    onError = { msg ->
+                        voiceBarActive = false
+                        voiceAmplitude = 0f
+                        showNotice(msg)
+                    },
+                )
+            }
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) {
+            requester(launch)
+        } else {
+            launch()
+        }
+    }
+
+    fun updateVoiceBarZone(zone: VoiceBarZone) {
+        if (voiceBarActive && voiceBarZone != zone) {
+            voiceBarZone = zone
+        }
+    }
+
+    fun finishVoiceBar() {
+        if (!voiceBarActive) return
+        val zone = voiceBarZone
+        if (zone == VoiceBarZone.Cancel) {
+            localVoiceEngine.cancelVoiceBarRecording()
+            voiceBarActive = false
+            voiceBarBusy = false
+            voiceBarTranscript = ""
+            voiceAmplitude = 0f
+            showNotice("已取消语音")
+            return
+        }
+        voiceBarBusy = true
+        scope.launch {
+            val finalText = runCatching { localVoiceEngine.finishVoiceBarRecording() }
+                .getOrDefault("")
+                .ifBlank { voiceBarTranscript.trim() }
+            voiceBarActive = false
+            voiceBarBusy = false
+            voiceBarTranscript = ""
+            voiceAmplitude = 0f
+            if (finalText.isBlank()) {
+                showNotice("没有识别到语音内容")
+                return@launch
+            }
+            if (zone == VoiceBarZone.ToText) {
+                appendVoiceTranscript(finalText)
+                showNotice("已转为文字，可继续编辑")
+            } else {
+                draft = finalText
+                sendDraft()
+            }
+        }
+    }
+
+    fun cancelVoiceBar() {
+        if (!voiceBarActive) return
+        localVoiceEngine.cancelVoiceBarRecording()
+        voiceBarActive = false
+        voiceBarBusy = false
+        voiceBarTranscript = ""
+        voiceAmplitude = 0f
+    }
+
+    fun startVoiceCall() {
+        if (!voicePackInstalled && !localVoiceEngine.isVoicePackReady()) {
+            pendingVoiceModeAfterDownload = "call"
+            voiceDownloadError = ""
+            showVoiceDownloadDialog = true
+            return
+        }
+        val launch = {
+            if (!voiceCallActive) {
+                drawerOpen = false
+                voiceCallActive = true
+                voiceCallMuted = false
+                voiceCallPhase = VoiceCallPhase.Loading
+                voiceCallUserSubtitle = ""
+                voiceCallAiSubtitle = ""
+                voiceAmplitude = 0f
+                scope.launch {
+                    val ready = coroutineScope {
+                        val a = async { localVoiceEngine.ensureAsrReady() }
+                        val v = async { localVoiceEngine.ensureVadReady() }
+                        a.await() && v.await()
+                    }
+                    if (!voiceCallActive) return@launch
+                    if (!ready) {
+                        voiceCallActive = false
+                        showNotice("离线语音模型未加载，请确认安装了完整语音包。")
+                        return@launch
+                    }
+                    voiceCallPhase = VoiceCallPhase.Listening
+                    localVoiceEngine.startVoiceCallListening(
+                        shouldListen = {
+                            voiceCallActive && !voiceCallMuted && voiceCallPhase == VoiceCallPhase.Listening
+                        },
+                        onAmplitude = { amp ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                voiceAmplitude = amp
+                            }
+                        },
+                        onLivePartial = { partial ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                voiceCallUserSubtitle = partial
+                            }
+                        },
+                        onUtteranceFinal = { text ->
+                            if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Listening) {
+                                submitVoiceCallUtterance(text)
+                            }
+                        },
+                        onError = { msg ->
+                            endVoiceCall()
+                            showNotice(msg)
+                        },
+                    )
+                }
+            }
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) {
+            requester(launch)
+        } else {
+            launch()
+        }
+    }
+
+    private fun submitVoiceCallUtterance(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank() || !voiceCallActive) return
+        voiceCallUserSubtitle = clean
+        voiceCallAiSubtitle = ""
+        voiceCallSpeakProgress = 0f
+        voiceCallPhase = VoiceCallPhase.Thinking
+        voiceAmplitude = 0f
+        localVoiceEngine.stopSpeaking()
+
+        val prevAssistantId = timeline.lastOrNull { it is TimelineRow.AssistantMessage }?.id
+        val prevAssistantLen = (timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage)
+            ?.text?.length ?: 0
+
+        draft = clean
+        sendDraft()
+
+        voiceReplyWatchJob?.cancel()
+        val gen = localVoiceEngine.nextSpeakGeneration()
+        voiceReplyWatchJob = scope.launch {
+            val prefetchQueue = Channel<Pair<String, Deferred<PreparedSpeechClip?>>>(capacity = 4)
+            try {
+                coroutineScope {
+                    // Consumer: plays prefetched audio clips back-to-back with ~0ms gap and tracks real scroll progress
+                    val playerJob = launch {
+                        var spokenCharsSoFar = 0
+                        for ((chunkText, deferredClip) in prefetchQueue) {
+                            if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                            val clip = deferredClip.await() ?: continue
+                            if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                            voiceCallPhase = VoiceCallPhase.Speaking
+                            val cleanChunk = stripMarkdownForSpeech(chunkText)
+                            if (voiceCallAiSubtitle.isBlank()) {
+                                voiceCallAiSubtitle = cleanChunk
+                            }
+                            val chunkLen = cleanChunk.length.coerceAtLeast(1)
+                            val chunkStart = spokenCharsSoFar
+                            val ok = localVoiceEngine.playPreparedSpeechClip(
+                                clip = clip,
+                                generation = gen,
+                                onAmplitude = { amp ->
+                                    if (voiceCallActive && voiceCallPhase == VoiceCallPhase.Speaking) {
+                                        voiceAmplitude = amp
+                                    }
+                                },
+                                onProgress = { clipFrac ->
+                                    if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                                        val totalLen = voiceCallAiSubtitle.length.coerceAtLeast(chunkStart + chunkLen)
+                                        val currentPos = chunkStart + chunkLen * clipFrac
+                                        voiceCallSpeakProgress = (currentPos / totalLen.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                },
+                            )
+                            spokenCharsSoFar += chunkLen
+                            if (!ok) break
+                        }
+                    }
+
+                    // Producer: continuously tracks streamed reply and prefetches next TTS clips concurrently
+                    try {
+                        var consumedChars = 0
+                        var pendingBuffer = ""
+                        var activeRowId: String? = null
+                        var sawReplyStart = false
+                        var emittedAny = false
+                        val startedAt = System.currentTimeMillis()
+
+                        while (isActive && voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                            val lastAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                            val replyStreaming = isRunning || (lastAssistant?.streaming == true)
+                            if (lastAssistant != null && lastAssistant.id != "optimistic-wait-reply") {
+                                val isNewReply = lastAssistant.id != prevAssistantId || lastAssistant.text.length > prevAssistantLen
+                                if (isNewReply) {
+                                    if (activeRowId != lastAssistant.id) {
+                                        activeRowId = lastAssistant.id
+                                        consumedChars = if (lastAssistant.id == prevAssistantId) prevAssistantLen else 0
+                                        pendingBuffer = ""
+                                    }
+                                    sawReplyStart = true
+                                    val fullText = lastAssistant.text
+                                    if (fullText.length > consumedChars) {
+                                        val delta = fullText.substring(consumedChars)
+                                        consumedChars = fullText.length
+                                        pendingBuffer += delta
+                                        val displayClean = stripMarkdownForSpeech(fullText)
+                                        if (displayClean.isNotBlank()) {
+                                            voiceCallAiSubtitle = displayClean
+                                        }
+                                    }
+                                    val durableFinal = !lastAssistant.streaming && fullText.isNotBlank()
+                                    val (chunks, rest) = extractCohesiveSpeechChunks(
+                                        buffer = pendingBuffer,
+                                        flush = !replyStreaming || durableFinal,
+                                        isFirstChunk = !emittedAny,
+                                    )
+                                    pendingBuffer = rest
+                                    for (chunk in chunks) {
+                                        if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
+                                        emittedAny = true
+                                        val activeMode = voiceTtsMode
+                                        val preferOnline = voicePreferOnlineTts
+                                        val edgeVoice = edgeVoiceShortName
+                                        val cloneUrl = voiceCloneUrl
+                                        val cloneToken = voiceCloneToken
+                                        val cloneId = selectedClonedVoiceId
+                                        val offlineId = voiceSpeakerId
+                                        val deferred = async(Dispatchers.IO) {
+                                            localVoiceEngine.prepareSpeechClip(
+                                                text = chunk,
+                                                ttsMode = activeMode,
+                                                preferOnline = preferOnline,
+                                                edgeVoiceShortName = edgeVoice,
+                                                voiceCloneUrl = cloneUrl,
+                                                voiceCloneToken = cloneToken,
+                                                clonedVoiceId = cloneId,
+                                                offlineSpeakerId = offlineId,
+                                                generation = gen,
+                                            )
+                                        }
+                                        prefetchQueue.send(chunk to deferred)
+                                    }
+                                }
+                            }
+                            val finalAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                            val replyComplete = !replyStreaming || (sawReplyStart && finalAssistant != null && !finalAssistant.streaming && finalAssistant.text.isNotBlank())
+                            val settled = replyComplete && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
+                            if (settled && pendingBuffer.isBlank()) {
+                                break
+                            }
+                            delay(60L)
+                        }
+                    } finally {
+                        prefetchQueue.close()
+                    }
+                    playerJob.join()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showNotice("语音播报遇到问题：${friendlyError(t)}")
+            } finally {
+                prefetchQueue.cancel()
+                if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                    voiceAmplitude = 0f
+                    voiceCallPhase = if (voiceCallMuted) VoiceCallPhase.Muted else VoiceCallPhase.Listening
+                }
+            }
+        }
+    }
+
+    fun interruptVoiceCall() {
+        if (!voiceCallActive) return
+        voiceInterruptTick++
+        voiceReplyWatchJob?.cancel()
+        voiceReplyWatchJob = null
+        localVoiceEngine.stopSpeaking()
+        if (isRunning) stopReply()
+        voiceAmplitude = 0f
+        voiceCallMuted = false
+        voiceCallPhase = VoiceCallPhase.Listening
+    }
+
+    fun toggleVoiceCallMute() {
+        if (!voiceCallActive) return
+        voiceCallMuted = !voiceCallMuted
+        if (voiceCallMuted) {
+            voiceAmplitude = 0f
+            if (voiceCallPhase == VoiceCallPhase.Listening) {
+                voiceCallPhase = VoiceCallPhase.Muted
+            }
+        } else {
+            if (voiceCallPhase == VoiceCallPhase.Muted) {
+                voiceCallPhase = VoiceCallPhase.Listening
+            }
+        }
+    }
+
+    fun selectVoiceTtsMode(mode: VoiceTtsMode) {
+        val normalized = if (mode == VoiceTtsMode.Cloned) VoiceTtsMode.Cloned else VoiceTtsMode.Online
+        if (voiceTtsMode == normalized) return
+        voiceTtsMode = normalized
+        prefs.setVoiceTtsMode(normalized.key)
+        if (normalized == VoiceTtsMode.Cloned) {
+            refreshClonedVoices(silent = false)
+        }
+    }
+
+    fun updateVoicePreferOnlineTts(preferOnline: Boolean) {
+        selectVoiceTtsMode(if (preferOnline) VoiceTtsMode.Online else VoiceTtsMode.Offline)
+        showNotice(
+            if (preferOnline) "已切回在线自然女声（断网自动兜底离线）" else "已切为纯离线本地人声",
+        )
+    }
+
+    fun selectEdgeVoice(voiceKey: String) {
+        val option = EDGE_VOICE_SPEAKERS.firstOrNull { it.id == voiceKey || it.shortName == voiceKey } ?: return
+        voiceTtsMode = VoiceTtsMode.Online
+        prefs.setVoiceTtsMode(VoiceTtsMode.Online.key)
+        edgeVoiceShortName = option.id
+        showNotice("语音音色：${option.label}")
+    }
+
+    fun selectClonedVoice(voiceId: String) {
+        val item = clonedVoices.firstOrNull { it.id == voiceId } ?: return
+        selectedClonedVoiceId = item.id
+        prefs.setClonedVoiceId(item.id)
+        voiceTtsMode = VoiceTtsMode.Cloned
+        prefs.setVoiceTtsMode(VoiceTtsMode.Cloned.key)
+        showNotice("已切换克隆音色：${item.name}")
+    }
+
+    fun selectLocalVoiceSpeaker(id: Int) {
+        val option = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == id } ?: return
+        voiceTtsMode = VoiceTtsMode.Offline
+        prefs.setVoiceTtsMode(VoiceTtsMode.Offline.key)
+        voiceSpeakerId = option.id
+        showNotice("离线音色：${option.label}")
+    }
+
+    fun saveVoiceCloneServer(url: String, token: String) {
+        voiceCloneUrl = url.trim()
+        voiceCloneToken = token.trim()
+        prefs.setVoiceCloneUrl(voiceCloneUrl)
+        prefs.setVoiceCloneToken(voiceCloneToken)
+        refreshClonedVoices(silent = false)
+    }
+
+    fun refreshClonedVoices(silent: Boolean = true) {
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        if (url.isEmpty()) {
+            voiceCloneStatusText = "未配置电脑克隆服务地址"
+            return
+        }
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val res = withContext(Dispatchers.IO) { VoiceCloneClient.fetchVoices(url, token) }
+                if (res.ok) {
+                    clonedVoices = res.voices
+                    if (selectedClonedVoiceId.isBlank() && res.voices.isNotEmpty()) {
+                        selectedClonedVoiceId = res.voices.first().id
+                        prefs.setClonedVoiceId(selectedClonedVoiceId)
+                    } else if (selectedClonedVoiceId.isNotBlank() && res.voices.none { it.id == selectedClonedVoiceId }) {
+                        selectedClonedVoiceId = res.voices.firstOrNull()?.id.orEmpty()
+                        prefs.setClonedVoiceId(selectedClonedVoiceId)
+                    }
+                    voiceCloneStatusText = when {
+                        res.error.isNotBlank() -> res.error
+                        res.modelLoaded -> "电脑 IndexTTS-2.5 已就绪（空闲显存 ${res.freeVramMb} MB）"
+                        res.freeVramMb >= 3800 -> "电脑已连接（空闲显存 ${res.freeVramMb} MB · 首次发声自动加载）"
+                        else -> "电脑已连接，但显卡仅剩 ${res.freeVramMb} MB 显存，请先释放 4GB 显存"
+                    }
+                } else {
+                    voiceCloneStatusText = "暂未连上电脑克隆服务（断连时自动退回晓伊）"
+                    if (!silent && res.error.isNotBlank()) {
+                        showNotice("克隆服务暂不可用：${res.error}")
+                    }
+                }
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun pickVoiceAudioToImport() {
+        onPickVoiceAudio?.invoke()
+    }
+
+    fun stageVoiceAudioFromUri(uri: Uri) {
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val cr = context.contentResolver
+                    var displayName = "sample.wav"
+                    cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            displayName = c.getString(0)?.takeIf { it.isNotBlank() } ?: displayName
+                        }
+                    }
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取音频文件")
+                    if (bytes.size > 24 * 1024 * 1024) {
+                        throw IllegalStateException("音频文件不能超过 24 MB")
+                    }
+                    displayName to bytes
+                }
+                pendingVoiceImportFileName = loaded.first
+                pendingVoiceImportBytes = loaded.second
+                showVoiceImportDialog = true
+            } catch (e: Exception) {
+                showNotice("读取音频失败：${friendlyError(e)}")
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun startVoiceSampleCapture() {
+        val launchRecord = {
+            voiceSampleElapsedSec = 0f
+            voiceSampleRecording = true
+            localVoiceEngine.startSampleRecording(
+                onAmplitude = { voiceAmplitude = it },
+                onElapsedSec = { voiceSampleElapsedSec = it },
+                onError = { msg ->
+                    voiceSampleRecording = false
+                    showNotice(msg)
+                },
+            )
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) requester(launchRecord) else launchRecord()
+    }
+
+    fun stopVoiceSampleCapture() {
+        if (!voiceSampleRecording) return
+        voiceSampleRecording = false
+        voiceAmplitude = 0f
+        val wav = localVoiceEngine.stopSampleRecordingToWav()
+        if (wav == null || wav.size <= 44) {
+            showNotice("录音太短，请至少录 2–8 秒清晰人声")
+            return
+        }
+        pendingVoiceImportFileName = "record-${System.currentTimeMillis()}.wav"
+        pendingVoiceImportBytes = wav
+        showVoiceImportDialog = true
+    }
+
+    fun cancelVoiceSampleCapture() {
+        voiceSampleRecording = false
+        voiceSampleElapsedSec = 0f
+        localVoiceEngine.cancelSampleRecording()
+    }
+
+    fun confirmImportPendingVoice(voiceName: String) {
+        val cleanName = voiceName.trim()
+        val bytes = pendingVoiceImportBytes
+        if (cleanName.isBlank() || bytes == null) {
+            showNotice("请输入音色名称")
+            return
+        }
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        if (url.isEmpty()) {
+            showNotice("请先配置电脑克隆服务地址")
+            return
+        }
+        showVoiceImportDialog = false
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val (item, err) = withContext(Dispatchers.IO) {
+                    VoiceCloneClient.importVoice(url, token, cleanName, pendingVoiceImportFileName, bytes)
+                }
+                if (item != null) {
+                    pendingVoiceImportBytes = null
+                    pendingVoiceImportFileName = ""
+                    clonedVoices = listOf(item) + clonedVoices.filterNot { it.id == item.id }
+                    selectedClonedVoiceId = item.id
+                    prefs.setClonedVoiceId(item.id)
+                    voiceTtsMode = VoiceTtsMode.Cloned
+                    prefs.setVoiceTtsMode(VoiceTtsMode.Cloned.key)
+                    showNotice("音色「${item.name}」导入成功，已自动启用")
+                } else {
+                    showNotice("导入失败：$err")
+                }
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun dismissVoiceImportDialog() {
+        showVoiceImportDialog = false
+        pendingVoiceImportBytes = null
+        pendingVoiceImportFileName = ""
+    }
+
+    fun deleteClonedVoice(voiceId: String) {
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { VoiceCloneClient.deleteVoice(url, token, voiceId) }
+            if (ok) {
+                clonedVoices = clonedVoices.filterNot { it.id == voiceId }
+                if (selectedClonedVoiceId == voiceId) {
+                    selectedClonedVoiceId = clonedVoices.firstOrNull()?.id.orEmpty()
+                    prefs.setClonedVoiceId(selectedClonedVoiceId)
+                }
+                showNotice("已删除音色")
+            } else {
+                showNotice("删除失败，请检查克隆服务连接")
+            }
+        }
+    }
+
+    fun toggleVoiceOnlineTts() {
+        updateVoicePreferOnlineTts(!voicePreferOnlineTts)
+    }
+
+    fun cycleVoiceSpeaker() {
+        if (voicePreferOnlineTts) {
+            val idx = EDGE_VOICE_SPEAKERS.indexOfFirst { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }
+            val next = EDGE_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % EDGE_VOICE_SPEAKERS.size]
+            edgeVoiceShortName = next.id
+            voiceTtsMode = VoiceTtsMode.Online
+            prefs.setVoiceTtsMode(VoiceTtsMode.Online.key)
+            showNotice("语音音色：${next.label}")
+        } else {
+            val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }
+            val next = LOCAL_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % LOCAL_VOICE_SPEAKERS.size]
+            voiceSpeakerId = next.id
+            showNotice("离线音色：${next.label}")
+        }
+    }
+
+    fun endVoiceCall() {
+        voiceReplyWatchJob?.cancel()
+        voiceReplyWatchJob = null
+        localVoiceEngine.stopVoiceCallListening()
+        localVoiceEngine.stopSpeaking()
+        voiceCallActive = false
+        voiceCallMuted = false
+        voiceAmplitude = 0f
+    }
+
+    // ---- In-App Self-Update ----
+
+    fun checkAppUpdate(silent: Boolean = false) {
+        if (updateCheckBusy) return
+        val feedUrl = BuildConfig.UPDATE_FEED_URL.trim()
+        if (feedUrl.isEmpty()) {
+            if (!silent) showNotice("当前构建未配置更新源")
+            return
+        }
+        scope.launch {
+            updateCheckBusy = true
+            if (!silent) updateError = ""
+            try {
+                val manifest = appUpdateEngine.fetchLatestManifest(feedUrl)
+                if (manifest != null && isRemoteUpdateNewer(BuildConfig.VERSION_CODE, BuildConfig.BUILD_ID, manifest)) {
+                    val key = "${manifest.versionCode}:${manifest.buildId}"
+                    val prevKey = availableUpdate?.let { "${it.versionCode}:${it.buildId}" }
+                    if (prevKey != key) {
+                        downloadedUpdateApk = null
+                    }
+                    availableUpdate = manifest
+                    if (!silent || dismissedUpdateKey != key) {
+                        showUpdateDialog = true
+                    }
+                } else {
+                    availableUpdate = null
+                    if (!silent) {
+                        showNotice("当前已是最新版本（v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}）")
+                    }
+                }
+            } catch (e: Exception) {
+                if (!silent) {
+                    showNotice("检查更新失败：${friendlyError(e)}")
+                }
+            } finally {
+                updateCheckBusy = false
+            }
+        }
+    }
+
+    fun startAppUpdateDownload() {
+        val manifest = availableUpdate ?: return
+        if (updateDownloadBusy) return
+        val existing = downloadedUpdateApk
+        if (existing != null && existing.isFile) {
+            installDownloadedUpdate()
+            return
+        }
+        updateDownloadCancelled = false
+        updateDownloadBusy = true
+        updateDownloadProgress = 0f
+        updateDownloadLabel = "正在连接更新服务器…"
+        updateError = ""
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch {
+            try {
+                val apkFile = appUpdateEngine.downloadUpdateApk(
+                    manifest = manifest,
+                    isCancelled = { updateDownloadCancelled },
+                    onProgress = { progress, label ->
+                        scope.launch(Dispatchers.Main) {
+                            updateDownloadProgress = progress
+                            updateDownloadLabel = label
+                        }
+                    },
+                )
+                downloadedUpdateApk = apkFile
+                updateDownloadBusy = false
+                installDownloadedUpdate()
+            } catch (e: CancellationException) {
+                updateDownloadBusy = false
+                updateDownloadLabel = ""
+            } catch (e: Exception) {
+                updateDownloadBusy = false
+                if (updateDownloadCancelled) {
+                    updateDownloadLabel = ""
+                } else {
+                    updateError = e.message?.ifBlank { "下载更新失败，请重试" } ?: "下载更新失败，请重试"
+                }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val apk = downloadedUpdateApk ?: return
+        val launched = runCatching { appUpdateEngine.launchApkInstaller(apk) }.getOrDefault(false)
+        if (!launched) {
+            showNotice("请先允许 WeftMate「安装未知应用」，返回后再点「立即安装」")
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDownloadCancelled = true
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateDownloadBusy = false
+        updateDownloadLabel = ""
+    }
+
+    fun dismissAppUpdateDialog() {
+        if (updateDownloadBusy) return
+        availableUpdate?.let { dismissedUpdateKey = "${it.versionCode}:${it.buildId}" }
+        showUpdateDialog = false
+    }
+
     // ---- Model Management ----
 
     fun selectModel(option: ModelOption) {
@@ -1161,6 +2177,18 @@ class WeftAppState(
                 timeline = emptyList()
             }
         }
+        val targetSessionId = if (option.source == "host") {
+            activeConversation?.takeIf { !it.isPhone }?.sessionId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (option.source == "host") {
+            activeConversation?.takeIf { !it.isPhone }?.let { conv ->
+                val updated = conv.copy(selectedModelProfileId = option.id)
+                activeConversation = updated
+                conversations = conversations.map { if (it.id == conv.id) updated else it }
+            }
+        }
         val modeTag = if (option.source == "phone") "手机直连 · " else ""
         showNotice("已切换到 $modeTag${option.displayName}")
 
@@ -1171,7 +2199,7 @@ class WeftAppState(
                 refreshPhoneModels(phoneScope)
             } else {
                 val host = activeHost ?: return@launch
-                runCatching { hostEngine.selectHostModel(host, option) }
+                runCatching { hostEngine.selectHostModel(host, option, sessionId = targetSessionId) }
                     .onFailure { showNotice("电脑端模型切换未同步：${friendlyError(it)}") }
             }
         }
@@ -1435,7 +2463,12 @@ class WeftAppState(
                 showNotice("手机模型服务已保存")
                 onSuccess()
             } catch (e: Exception) {
-                onError(friendlyError(e))
+                val msg = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "输入格式有误，请检查服务地址（支持 https:// 或局域网 http://192.168.x.x/.../v1，以 /v1 结尾）和必填项。"
+                } else {
+                    friendlyError(e)
+                }
+                onError(msg)
             } finally {
                 modelBusy = false
             }
@@ -1647,7 +2680,11 @@ class WeftAppState(
                 refreshHostSession(identity)
                 showNotice("已连接到电脑")
             } catch (e: Exception) {
-                authError = friendlyError(e)
+                authError = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "电脑地址格式有误，请以 https:// 开头（调试时支持 http://127.0.0.1）。"
+                } else {
+                    friendlyError(e)
+                }
             } finally {
                 authBusy = false
             }
@@ -1680,7 +2717,11 @@ class WeftAppState(
                 refreshHostSession(identity)
                 showNotice("注册并连接成功")
             } catch (e: Exception) {
-                authError = friendlyError(e)
+                authError = if (e is IllegalArgumentException || e is java.net.MalformedURLException) {
+                    "电脑地址格式有误，请以 https:// 开头（调试时支持 http://127.0.0.1）。"
+                } else {
+                    friendlyError(e)
+                }
             } finally {
                 authBusy = false
             }
@@ -1860,11 +2901,102 @@ class WeftAppState(
         previewImageBytes = null
     }
 
+    private fun syncSelectedHostModelForProfile(profileId: String) {
+        if (hostModels.isEmpty()) return
+        val matched = profileId.takeIf { it.isNotBlank() }?.let { pid ->
+            hostModels.firstOrNull { it.id == pid }
+        }
+        val target = matched ?: hostModels.firstOrNull { it.selected } ?: hostModels.first()
+        selectedModel = target.copy(selected = true)
+        hostModels = hostModels.map { it.copy(selected = it.id == target.id) }
+    }
+
+    private fun startNotificationSync(host: HostIdentity) {
+        notificationPollJob?.cancel()
+        runCatching { NotificationWorker.schedule(context) }
+        val notifier = ActivityNotifications(context)
+        val stateJson = runCatching { notifier.state() }.getOrNull()
+        if (stateJson != null && stateJson.optBoolean("needsPermission", false) && !stateJson.optBoolean("permissionAsked", false)) {
+            notifier.markPermissionAsked()
+            onRequestNotificationPermission?.invoke()
+        }
+        notificationPollJob = scope.launch {
+            while (isActive) {
+                val needsPermission = withContext(Dispatchers.IO) {
+                    runCatching {
+                        notifier.poll(host, api) {
+                            activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                        }
+                    }.getOrDefault(false)
+                }
+                if (needsPermission && !notifier.state().optBoolean("permissionAsked", false)) {
+                    notifier.markPermissionAsked()
+                    onRequestNotificationPermission?.invoke()
+                }
+                delay(6_000L)
+            }
+        }
+    }
+
+    fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val activityId = intent.getStringExtra("activityId")?.takeIf { it.isNotBlank() } ?: return
+        val host = activeHost
+        if (host == null) {
+            pendingNotificationIntent = intent
+            return
+        }
+        val notifier = ActivityNotifications(context)
+        if (!notifier.validIntent(host, intent)) return
+        val outcome = intent.getStringExtra("notificationOutcome")?.takeIf { it.isNotBlank() }
+        scope.launch {
+            if (outcome in setOf("allowed-once", "rejected")) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        notifier.respond(host, activityId, outcome!!) {
+                            activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                        }
+                    }
+                    showNotice(if (outcome == "allowed-once") "已通过通知批准操作" else "已通过通知拒绝操作")
+                } catch (e: Exception) {
+                    showNotice("通知操作失败：${friendlyError(e)}")
+                }
+                return@launch
+            }
+            val row = withContext(Dispatchers.IO) {
+                runCatching {
+                    notifier.find(host, activityId, api) {
+                        activeHost?.let { ActivityNotificationPolicy.current(host, it) } == true
+                    }
+                }.getOrNull()
+            }
+            val source = row?.optJSONObject("source")
+            val chatId = source?.optString("chatId")?.takeUnless { it == "null" }?.trim().orEmpty()
+            val sessionId = source?.optString("sessionId")?.takeUnless { it == "null" }?.trim().orEmpty()
+            val targetConv = conversations.firstOrNull {
+                (chatId.isNotBlank() && it.id == chatId) || (sessionId.isNotBlank() && it.sessionId == sessionId)
+            }
+            if (targetConv != null) {
+                currentTab = AppTab.Chat
+                openConversation(targetConv)
+            } else if (sessionId.isNotBlank()) {
+                currentTab = AppTab.Chat
+                openWorkSessionById(sessionId)
+            } else {
+                currentTab = AppTab.Feed
+                refreshFeed(force = true)
+            }
+        }
+    }
+
     fun dispose() {
         hostPollJob?.cancel()
+        notificationPollJob?.cancel()
+        voiceReplyWatchJob?.cancel()
         sendJob?.cancel()
         hostEngine.cancelPoll()
         phoneEngine.stopActiveReply()
+        localVoiceEngine.dispose()
     }
 }
 
@@ -1872,6 +3004,11 @@ fun friendlyError(error: Throwable): String {
     if (error is ApiFailure) {
         return when (error.safeCode) {
             "MODEL_NOT_CONFIGURED" -> "还没有配置可用模型，请先添加 API 服务或连接电脑。"
+            "MODEL_UNAVAILABLE" -> "当前选中的电脑模型不可用，请切换其他模型后再试。"
+            "PROJECT_NOT_SELECTED" -> "请先选择一个电脑项目目录后再继续。"
+            "SESSION_CREATE_TIMEOUT" -> "电脑创建工作对话超时，请确认电脑端在线后重试。"
+            "APPROVAL_NOT_PENDING" -> "这条确认请求已失效或已处理。"
+            "INVALID_REQUEST" -> "请求参数不被电脑端接受，请刷新后重试。"
             "MODEL_UPSTREAM_ERROR" -> "模型服务返回错误（HTTP ${error.status}），请检查 API Key 或模型名称。"
             "MODEL_EMPTY_REPLY" -> "模型没有返回内容，请重试。"
             "MODEL_IMAGE_UNSUPPORTED" -> "当前模型不支持图片附件，请更换支持视觉的模型。"
@@ -1897,13 +3034,15 @@ fun friendlyError(error: Throwable): String {
         }
     }
     if (error is IllegalArgumentException) {
-        return "输入格式有误，请检查服务地址（需以 https:// 开头，调试时支持 http://127.0.0.1）和必填项。"
+        return "请求参数有误，请刷新对话或重试。"
     }
     val raw = error.message?.trim().orEmpty()
     val lower = raw.lowercase()
     return when {
+        error is java.io.EOFException || lower.contains("unexpected end of stream") || lower.contains("broken pipe") ->
+            "网络短暂波动导致连接中断，请重试。"
         lower.contains("connection closed") || lower.contains("connection reset") || lower.contains("handshake") ->
-            "连接在握手时被中断（$raw），请检查当前网络、代理或 DNS 设置后重试。"
+            "连接在握手时被中断，请检查当前网络或代理后重试。"
         lower.contains("unable to resolve host") || lower.contains("unknownhost") ->
             "无法解析服务域名，请检查网络连接或服务地址。"
         lower.contains("timed out") || lower.contains("timeout") ->

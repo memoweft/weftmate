@@ -3,10 +3,20 @@ package com.memoweft.weftmate.mobile
 import com.memoweft.weftmate.mobile.core.AppearanceMode
 import com.memoweft.weftmate.mobile.core.ApprovalItem
 import com.memoweft.weftmate.mobile.core.ApprovalMode
+import com.memoweft.weftmate.mobile.core.EdgeTtsClient
 import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
+import com.memoweft.weftmate.mobile.core.cleanAsrOutput
+import com.memoweft.weftmate.mobile.core.encodePcm16ToWav
+import com.memoweft.weftmate.mobile.core.extractCohesiveSpeechChunks
+import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
+import com.memoweft.weftmate.mobile.core.floatToPcm16
 import com.memoweft.weftmate.mobile.core.formatDuration
 import com.memoweft.weftmate.mobile.core.friendlyError
+import com.memoweft.weftmate.mobile.core.isRemoteUpdateNewer
+import com.memoweft.weftmate.mobile.core.parseAppUpdateManifest
+import com.memoweft.weftmate.mobile.core.parseHostApprovalRow
+import com.memoweft.weftmate.mobile.core.stripMarkdownForSpeech
 import com.memoweft.weftmate.mobile.ui.components.MarkdownBlock
 import com.memoweft.weftmate.mobile.ui.components.parseMarkdownBlocks
 import org.json.JSONArray
@@ -130,5 +140,117 @@ class PureNativeCoreUnitTest {
         assertEquals("interrupted", group.state)
         assertEquals("cancelled", group.steps[0].state)
         assertTrue(rows[1] is TimelineRow.StatusNote)
+    }
+
+    @Test
+    fun workSwitchApprovalParsingAndErrorsAreClean() {
+        val workSwitchJson = JSONObject()
+            .put("approvalId", "00000000-0000-4000-8000-0000000000aa")
+            .put("sessionId", "session-chat-1")
+            .put("toolName", "pwsh")
+            .put("intent", "work-switch")
+            .put("reason", "[weftmate:work-switch] 需要在电脑上打开应用")
+            .put("status", "pending")
+            .put("riskCategories", JSONArray().put("shell"))
+        val parsed = parseHostApprovalRow(workSwitchJson, "session-chat-1")
+        assertTrue(parsed.isWorkSwitch)
+        assertEquals("切换到电脑工作模式", parsed.title)
+        assertEquals("需要在电脑上打开应用", parsed.detail)
+        assertEquals(false, parsed.canConversationCategory)
+
+        val body = nativeApprovalBody("req-1", "allowed-once", "once", "project-desktop")
+        assertEquals("project-desktop", body.getString("workProjectId"))
+
+        val normalJson = JSONObject()
+            .put("approvalId", "00000000-0000-4000-8000-0000000000bb")
+            .put("sessionId", "session-work-1")
+            .put("toolName", "pwsh")
+            .put("status", "pending")
+            .put("riskCategories", JSONArray().put("shell"))
+        val normal = parseHostApprovalRow(normalJson, "session-work-1")
+        assertEquals(false, normal.isWorkSwitch)
+        assertEquals(true, normal.canConversationCategory)
+
+        assertTrue(friendlyError(ApiFailure(409, "PROJECT_NOT_SELECTED")).contains("项目目录"))
+        assertEquals(false, friendlyError(IllegalArgumentException("Failed requirement.")).contains("https://"))
+    }
+
+    @Test
+    fun localVoiceHelpersCleanAsrAndSplitSpeakableSentences() {
+        assertEquals("今天天气不错。", cleanAsrOutput("<|zh|><|NEUTRAL|><|Speech|> 今天天气不错。"))
+        val clean = stripMarkdownForSpeech("**你好**，看这个 [链接](https://example.com) 和 `code`。")
+        assertEquals("你好，看这个 链接 和 code。", clean)
+        val (done, rest) = extractSpeakableSentences("第一句完成了。第二句还没", flush = false)
+        assertEquals(listOf("第一句完成了。"), done)
+        assertEquals("第二句还没", rest)
+        val (flushed, emptyRest) = extractSpeakableSentences(rest, flush = true)
+        assertEquals(listOf("第二句还没"), flushed)
+        assertEquals("", emptyRest)
+        val pcm = floatToPcm16(floatArrayOf(-2.0f, -1.0f, 0.0f, 1.0f, 2.0f))
+        assertEquals((-32767).toShort(), pcm[0])
+        assertEquals((-32767).toShort(), pcm[1])
+        assertEquals(0.toShort(), pcm[2])
+        assertEquals(32767.toShort(), pcm[3])
+        assertEquals(32767.toShort(), pcm[4])
+    }
+
+    @Test
+    fun cohesiveSpeechChunksAvoidFragmentingShortParagraphs() {
+        val weather = "抱歉搞错了！无锡明天（12月3日）：14–19°C，体感差不多。全天多云转阴，有轻度霾，降雨概率较低（7–22%），风力不大（4–15 km/h）。穿件薄外套就行，不用带伞。"
+        val (flushedChunks, rest) = extractCohesiveSpeechChunks(weather, flush = true, isFirstChunk = true)
+        assertEquals(1, flushedChunks.size)
+        assertEquals("", rest)
+
+        val (shortWait, carried) = extractCohesiveSpeechChunks("抱歉搞错了！", flush = false, isFirstChunk = true)
+        assertEquals(emptyList<String>(), shortWait)
+        assertEquals("抱歉搞错了！", carried)
+
+        val (fastGreeting, greetingRest) = extractCohesiveSpeechChunks("你好！有什么我可以帮你的？", flush = false, isFirstChunk = true)
+        assertEquals(listOf("你好！ 有什么我可以帮你的？"), fastGreeting)
+        assertEquals("", greetingRest)
+    }
+
+    @Test
+    fun appUpdateManifestParsesAndDetectsNewerBuilds() {
+        val raw = """
+            {
+              "channel": "preview",
+              "versionCode": 67,
+              "versionName": "0.8.52",
+              "buildId": "20261203-abc123",
+              "apkUrl": "https://weftmate.com/updates/android/preview/WeftMate-android-0.8.52-67.apk",
+              "sizeBytes": 89670641,
+              "sha256": "ABCDEF0123456789",
+              "notes": "测试香港极速推送更新"
+            }
+        """.trimIndent()
+        val parsed = parseAppUpdateManifest(raw)
+        assertTrue(parsed != null)
+        assertEquals(67, parsed!!.versionCode)
+        assertEquals("abcdef0123456789", parsed.sha256)
+        assertTrue(isRemoteUpdateNewer(66, "20261202-66", parsed))
+        assertTrue(isRemoteUpdateNewer(67, "20261202-67", parsed))
+        assertEquals(false, isRemoteUpdateNewer(67, "20261203-abc123", parsed))
+        assertEquals(false, isRemoteUpdateNewer(68, "20261204-next", parsed))
+    }
+
+    @Test
+    fun encodePcm16ToWavWritesValidRiffWaveHeader() {
+        val wav = encodePcm16ToWav(shortArrayOf(0, 1000, -1000, 32767), 16_000)
+        assertEquals(44 + 8, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun edgeTtsSecMsGecV2MatchesGoldenVectorAndEscapesSsml() {
+        assertEquals(
+            "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2",
+            EdgeTtsClient.generateSecMsGecV2(1700000000.0),
+        )
+        val ssml = EdgeTtsClient.buildSsml("A & B <test>", "zh-CN-XiaoxiaoNeural")
+        assertTrue(ssml.contains("A &amp; B &lt;test&gt;"))
+        assertTrue(ssml.contains("zh-CN-XiaoxiaoNeural"))
     }
 }
