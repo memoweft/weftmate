@@ -105,8 +105,26 @@ import WeftMateCore
             },
             stopReply: { [weak app, weak mainChat] in
                 guard let app, let sessionID = mainChat?.chat?.activeSessionId else { return }
-                Task {
-                    _ = try? await app.assistantClient.stop(sessionID: sessionID)
+                Task { @MainActor in
+                    guard let page = try? await app.assistantClient.taskCommands(sessionID: sessionID, before: nil) else { return }
+                    for root in page.rootCommands {
+                        let task = TaskWorkspaceModel(
+                            client: app.assistantClient,
+                            taskId: root.commandId,
+                            expectedHostId: root.targetDeviceId,
+                            expectedSessionId: sessionID,
+                            expectedRequestId: root.requestId,
+                            accountEpoch: app.accountEpoch,
+                            stateDirectory: app.assistantStateDirectory,
+                            currentEpoch: { app.accountEpoch },
+                            currentSession: { app.session }
+                        )
+                        await task.refresh()
+                        if task.snapshot?.control.canStop == true {
+                            await task.requestStop()
+                            return
+                        }
+                    }
                 }
             }
         )
