@@ -45,8 +45,24 @@ enum class VoiceCallPhase {
     Muted,
 }
 
+enum class VoiceTtsMode(val key: String) {
+    Cloned("cloned"),
+    Online("online"),
+    Offline("offline"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): VoiceTtsMode = entries.firstOrNull { it.key == key } ?: Online
+    }
+}
+
 sealed interface PreparedSpeechClip {
     val text: String
+
+    data class ClonedWav(
+        override val text: String,
+        val wavBytes: ByteArray,
+    ) : PreparedSpeechClip
 
     data class EdgeMp3(
         override val text: String,
@@ -562,14 +578,114 @@ class LocalVoiceEngine(
         }
     }
 
+    private val sampleRecordingFlag = AtomicBoolean(false)
+    private var sampleRecordJob: Job? = null
+    private val samplePcmLock = Any()
+    private var samplePcmBuf = ArrayList<Short>(16_000 * 12)
+
+    @SuppressLint("MissingPermission")
+    fun startSampleRecording(
+        onAmplitude: (Float) -> Unit,
+        onElapsedSec: (Float) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        stopSampleRecordingInternal()
+        sampleRecordingFlag.set(true)
+        synchronized(samplePcmLock) { samplePcmBuf.clear() }
+        sampleRecordJob = scope.launch(Dispatchers.IO) {
+            val sampleRate = 16_000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(3200)
+            val recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            }.getOrNull()
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder?.release()
+                sampleRecordingFlag.set(false)
+                withContext(Dispatchers.Main) { onError("无法打开麦克风，请检查录音权限") }
+                return@launch
+            }
+            val startedAt = System.currentTimeMillis()
+            try {
+                recorder.startRecording()
+                val buf = ShortArray(1600)
+                while (isActive && sampleRecordingFlag.get()) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read <= 0) continue
+                    var sumSq = 0.0
+                    synchronized(samplePcmLock) {
+                        if (samplePcmBuf.size < sampleRate * 15) {
+                            for (i in 0 until read) {
+                                val s = buf[i]
+                                samplePcmBuf.add(s)
+                                val v = s / 32768.0
+                                sumSq += v * v
+                            }
+                        }
+                    }
+                    val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+                    val amp = (rms * 7f).coerceIn(0f, 1f)
+                    val sec = ((System.currentTimeMillis() - startedAt) / 1000f).coerceAtMost(15f)
+                    withContext(Dispatchers.Main) {
+                        onAmplitude(amp)
+                        onElapsedSec(sec)
+                    }
+                    if (sec >= 15f) {
+                        sampleRecordingFlag.set(false)
+                        break
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
+        }
+    }
+
+    fun stopSampleRecordingToWav(): ByteArray? {
+        stopSampleRecordingInternal()
+        val samples = synchronized(samplePcmLock) {
+            if (samplePcmBuf.size < 16_000) return null
+            val out = ShortArray(samplePcmBuf.size)
+            for (i in samplePcmBuf.indices) out[i] = samplePcmBuf[i]
+            samplePcmBuf.clear()
+            out
+        }
+        return encodePcm16ToWav(samples, 16_000)
+    }
+
+    fun cancelSampleRecording() {
+        stopSampleRecordingInternal()
+        synchronized(samplePcmLock) { samplePcmBuf.clear() }
+    }
+
+    private fun stopSampleRecordingInternal() {
+        sampleRecordingFlag.set(false)
+        sampleRecordJob?.cancel()
+        sampleRecordJob = null
+    }
+
     fun stopVoiceCallListening() {
         stopCaptureInternal()
     }
 
     suspend fun prepareSpeechClip(
         text: String,
+        ttsMode: VoiceTtsMode = VoiceTtsMode.Online,
         preferOnline: Boolean = true,
-        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
+        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().id,
+        voiceCloneUrl: String = "",
+        voiceCloneToken: String = "",
+        clonedVoiceId: String = "",
         offlineSpeakerId: Int = 3,
         speed: Float = 1.05f,
         generation: Int = speakGeneration.get(),
@@ -578,7 +694,23 @@ class LocalVoiceEngine(
         if (clean.isBlank()) return@withContext null
         if (generation != speakGeneration.get()) return@withContext null
 
-        if (preferOnline) {
+        if (ttsMode == VoiceTtsMode.Cloned && voiceCloneUrl.isNotBlank() && clonedVoiceId.isNotBlank()) {
+            val wav = runCatching {
+                VoiceCloneClient.synthesizeWav(
+                    baseUrl = voiceCloneUrl,
+                    token = voiceCloneToken,
+                    voiceId = clonedVoiceId,
+                    text = clean,
+                    isCancelled = { generation != speakGeneration.get() },
+                )
+            }.getOrNull()
+            if (wav != null && wav.size > 44 && generation == speakGeneration.get()) {
+                return@withContext PreparedSpeechClip.ClonedWav(clean, wav)
+            }
+            if (generation != speakGeneration.get()) return@withContext null
+        }
+
+        if (ttsMode != VoiceTtsMode.Offline && preferOnline) {
             val mp3 = runCatching {
                 EdgeTtsClient.synthesizeMp3(
                     text = clean,
@@ -624,14 +756,15 @@ class LocalVoiceEngine(
         onAmplitude: (Float) -> Unit = {},
         onProgress: (Float) -> Unit = {},
     ): Boolean = when (clip) {
-        is PreparedSpeechClip.EdgeMp3 -> playEdgeMp3Bytes(clip.mp3Bytes, generation, onAmplitude, onProgress)
+        is PreparedSpeechClip.ClonedWav -> playTempAudioBytes(clip.wavBytes, ".wav", generation, onAmplitude, onProgress)
+        is PreparedSpeechClip.EdgeMp3 -> playTempAudioBytes(clip.mp3Bytes, ".mp3", generation, onAmplitude, onProgress)
         is PreparedSpeechClip.OfflinePcm -> playPcm16Samples(clip.pcm16, clip.sampleRate, generation, onAmplitude, onProgress)
     }
 
     suspend fun speakOnlineOrOffline(
         text: String,
         preferOnline: Boolean = true,
-        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
+        edgeVoiceShortName: String = EDGE_VOICE_SPEAKERS.first().id,
         offlineSpeakerId: Int = 3,
         speed: Float = 1.05f,
         generation: Int = speakGeneration.get(),
@@ -642,6 +775,7 @@ class LocalVoiceEngine(
         if (generation != speakGeneration.get()) return false
         val clip = prepareSpeechClip(
             text = clean,
+            ttsMode = if (preferOnline) VoiceTtsMode.Online else VoiceTtsMode.Offline,
             preferOnline = preferOnline,
             edgeVoiceShortName = edgeVoiceShortName,
             offlineSpeakerId = offlineSpeakerId,
@@ -651,8 +785,9 @@ class LocalVoiceEngine(
         return playPreparedSpeechClip(clip, generation, onAmplitude)
     }
 
-    private suspend fun playEdgeMp3Bytes(
-        mp3: ByteArray,
+    private suspend fun playTempAudioBytes(
+        audioBytes: ByteArray,
+        suffix: String,
         generation: Int,
         onAmplitude: (Float) -> Unit,
         onProgress: (Float) -> Unit,
@@ -662,8 +797,8 @@ class LocalVoiceEngine(
         var tempFile: File? = null
         var player: MediaPlayer? = null
         try {
-            val file = File(context.cacheDir, "weft-tts-$generation-${System.nanoTime()}.mp3")
-            file.writeBytes(mp3)
+            val file = File(context.cacheDir, "weft-tts-$generation-${System.nanoTime()}$suffix")
+            file.writeBytes(audioBytes)
             tempFile = file
 
             val finished = AtomicBoolean(false)
@@ -843,6 +978,7 @@ class LocalVoiceEngine(
         speakGeneration.incrementAndGet()
         speakingFlag.set(false)
         EdgeTtsClient.cancelActive()
+        VoiceCloneClient.cancelActive()
         val mp = activePlayer.getAndSet(null)
         if (mp != null) {
             runCatching { if (mp.isPlaying) mp.stop() }

@@ -34,6 +34,14 @@ class NativeActivity : ComponentActivity() {
         }
     }
 
+    private val pickVoiceAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null && ::appState.isInitialized) {
+            appState.stageVoiceAudioFromUri(uri)
+        }
+    }
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -74,6 +82,9 @@ class NativeActivity : ComponentActivity() {
                 pendingAudioAction = onGranted
                 recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
+        }
+        appState.onPickVoiceAudio = {
+            pickVoiceAudioLauncher.launch(arrayOf("audio/*"))
         }
         appState.bootstrap()
         appState.handleNotificationIntent(intent)

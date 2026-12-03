@@ -7,6 +7,7 @@ import com.memoweft.weftmate.mobile.core.EdgeTtsClient
 import com.memoweft.weftmate.mobile.core.HostTimelineBuffer
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.cleanAsrOutput
+import com.memoweft.weftmate.mobile.core.encodePcm16ToWav
 import com.memoweft.weftmate.mobile.core.extractCohesiveSpeechChunks
 import com.memoweft.weftmate.mobile.core.extractSpeakableSentences
 import com.memoweft.weftmate.mobile.core.floatToPcm16
@@ -231,6 +232,15 @@ class PureNativeCoreUnitTest {
         assertTrue(isRemoteUpdateNewer(67, "20261202-67", parsed))
         assertEquals(false, isRemoteUpdateNewer(67, "20261203-abc123", parsed))
         assertEquals(false, isRemoteUpdateNewer(68, "20261204-next", parsed))
+    }
+
+    @Test
+    fun encodePcm16ToWavWritesValidRiffWaveHeader() {
+        val wav = encodePcm16ToWav(shortArrayOf(0, 1000, -1000, 32767), 16_000)
+        assertEquals(44 + 8, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
     }
 
     @Test

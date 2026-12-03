@@ -103,15 +103,41 @@ class WeftAppState(
         private set
     var voiceSpeakerId by mutableStateOf(LOCAL_VOICE_SPEAKERS.first().id)
         private set
-    var voicePreferOnlineTts by mutableStateOf(true)
+    var voiceTtsMode by mutableStateOf(VoiceTtsMode.fromKey(prefs.voiceTtsMode()))
         private set
+    val voicePreferOnlineTts: Boolean
+        get() = voiceTtsMode != VoiceTtsMode.Offline
     var edgeVoiceShortName by mutableStateOf(EDGE_VOICE_SPEAKERS.first().id)
         private set
+    var voiceCloneUrl by mutableStateOf(prefs.voiceCloneUrl(BuildConfig.DEFAULT_VOICE_CLONE_URL))
+        private set
+    var voiceCloneToken by mutableStateOf(prefs.voiceCloneToken(BuildConfig.DEFAULT_VOICE_CLONE_TOKEN))
+        private set
+    var clonedVoices by mutableStateOf<List<ClonedVoiceItem>>(emptyList())
+        private set
+    var selectedClonedVoiceId by mutableStateOf(prefs.clonedVoiceId())
+        private set
+    var voiceCloneBusy by mutableStateOf(false)
+        private set
+    var voiceCloneStatusText by mutableStateOf("")
+        private set
+    var voiceSampleRecording by mutableStateOf(false)
+        private set
+    var voiceSampleElapsedSec by mutableFloatStateOf(0f)
+        private set
+    var pendingVoiceImportFileName by mutableStateOf("")
+        private set
+    var pendingVoiceImportBytes by mutableStateOf<ByteArray?>(null)
+        private set
+    var showVoiceImportDialog by mutableStateOf(false)
     val voiceSpeakerLabel: String
-        get() = if (voicePreferOnlineTts) {
-            EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }?.label ?: "晓伊 · 灵动"
-        } else {
-            LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
+        get() = when (voiceTtsMode) {
+            VoiceTtsMode.Cloned -> clonedVoices.firstOrNull { it.id == selectedClonedVoiceId }?.name
+                ?: EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName }?.label
+                ?: "晓伊 · 灵动"
+            VoiceTtsMode.Online -> EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }?.label
+                ?: "晓伊 · 灵动"
+            VoiceTtsMode.Offline -> LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
         }
     val voiceSpeakerShortLabel: String
         get() = voiceSpeakerLabel.substringBefore(" · ").trim().ifBlank { voiceSpeakerLabel }
@@ -267,6 +293,7 @@ class WeftAppState(
     private var voiceReplyWatchJob: Job? = null
     var onRequestNotificationPermission: (() -> Unit)? = null
     var onRequestRecordAudioPermission: ((() -> Unit) -> Unit)? = null
+    var onPickVoiceAudio: (() -> Unit)? = null
     private var hostCursor = ""
     private var hostOlderCursor = ""
     private var hostLiveRevision = 0L
@@ -312,6 +339,9 @@ class WeftAppState(
         scope.launch {
             refreshVoicePackStatus()
             launch { checkAppUpdate(silent = true) }
+            if (voiceCloneUrl.isNotBlank()) {
+                launch { refreshClonedVoices(silent = true) }
+            }
             val phoneScope = withContext(Dispatchers.IO) { resolvedPhoneScope() }
             cloudSession = cloudAuthEngine.savedCloudSession()
             if (cloudSession != null) {
@@ -1671,14 +1701,22 @@ class WeftAppState(
                                     for (chunk in chunks) {
                                         if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
                                         emittedAny = true
+                                        val activeMode = voiceTtsMode
                                         val preferOnline = voicePreferOnlineTts
                                         val edgeVoice = edgeVoiceShortName
+                                        val cloneUrl = voiceCloneUrl
+                                        val cloneToken = voiceCloneToken
+                                        val cloneId = selectedClonedVoiceId
                                         val offlineId = voiceSpeakerId
                                         val deferred = async(Dispatchers.IO) {
                                             localVoiceEngine.prepareSpeechClip(
                                                 text = chunk,
+                                                ttsMode = activeMode,
                                                 preferOnline = preferOnline,
                                                 edgeVoiceShortName = edgeVoice,
+                                                voiceCloneUrl = cloneUrl,
+                                                voiceCloneToken = cloneToken,
+                                                clonedVoiceId = cloneId,
                                                 offlineSpeakerId = offlineId,
                                                 generation = gen,
                                             )
@@ -1741,26 +1779,224 @@ class WeftAppState(
         }
     }
 
+    fun selectVoiceTtsMode(mode: VoiceTtsMode) {
+        if (voiceTtsMode == mode) return
+        voiceTtsMode = mode
+        prefs.setVoiceTtsMode(mode.key)
+        if (mode == VoiceTtsMode.Cloned) {
+            refreshClonedVoices(silent = false)
+        }
+    }
+
     fun updateVoicePreferOnlineTts(preferOnline: Boolean) {
-        if (voicePreferOnlineTts == preferOnline) return
-        voicePreferOnlineTts = preferOnline
+        selectVoiceTtsMode(if (preferOnline) VoiceTtsMode.Online else VoiceTtsMode.Offline)
         showNotice(
-            if (voicePreferOnlineTts) "已切回超拟人联网人声（断网自动兜底离线）" else "已切为纯离线本地人声",
+            if (preferOnline) "已切回在线自然女声（断网自动兜底离线）" else "已切为纯离线本地人声",
         )
     }
 
     fun selectEdgeVoice(voiceKey: String) {
         val option = EDGE_VOICE_SPEAKERS.firstOrNull { it.id == voiceKey || it.shortName == voiceKey } ?: return
-        voicePreferOnlineTts = true
+        voiceTtsMode = VoiceTtsMode.Online
+        prefs.setVoiceTtsMode(VoiceTtsMode.Online.key)
         edgeVoiceShortName = option.id
         showNotice("语音音色：${option.label}")
     }
 
+    fun selectClonedVoice(voiceId: String) {
+        val item = clonedVoices.firstOrNull { it.id == voiceId } ?: return
+        selectedClonedVoiceId = item.id
+        prefs.setClonedVoiceId(item.id)
+        voiceTtsMode = VoiceTtsMode.Cloned
+        prefs.setVoiceTtsMode(VoiceTtsMode.Cloned.key)
+        showNotice("已切换克隆音色：${item.name}")
+    }
+
     fun selectLocalVoiceSpeaker(id: Int) {
         val option = LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == id } ?: return
-        voicePreferOnlineTts = false
+        voiceTtsMode = VoiceTtsMode.Offline
+        prefs.setVoiceTtsMode(VoiceTtsMode.Offline.key)
         voiceSpeakerId = option.id
         showNotice("离线音色：${option.label}")
+    }
+
+    fun saveVoiceCloneServer(url: String, token: String) {
+        voiceCloneUrl = url.trim()
+        voiceCloneToken = token.trim()
+        prefs.setVoiceCloneUrl(voiceCloneUrl)
+        prefs.setVoiceCloneToken(voiceCloneToken)
+        refreshClonedVoices(silent = false)
+    }
+
+    fun refreshClonedVoices(silent: Boolean = true) {
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        if (url.isEmpty()) {
+            voiceCloneStatusText = "未配置电脑克隆服务地址"
+            return
+        }
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val res = withContext(Dispatchers.IO) { VoiceCloneClient.fetchVoices(url, token) }
+                if (res.ok) {
+                    clonedVoices = res.voices
+                    if (selectedClonedVoiceId.isBlank() && res.voices.isNotEmpty()) {
+                        selectedClonedVoiceId = res.voices.first().id
+                        prefs.setClonedVoiceId(selectedClonedVoiceId)
+                    } else if (selectedClonedVoiceId.isNotBlank() && res.voices.none { it.id == selectedClonedVoiceId }) {
+                        selectedClonedVoiceId = res.voices.firstOrNull()?.id.orEmpty()
+                        prefs.setClonedVoiceId(selectedClonedVoiceId)
+                    }
+                    voiceCloneStatusText = when {
+                        res.error.isNotBlank() -> res.error
+                        res.modelLoaded -> "电脑 IndexTTS-2.5 已就绪（空闲显存 ${res.freeVramMb} MB）"
+                        res.freeVramMb >= 3800 -> "电脑已连接（空闲显存 ${res.freeVramMb} MB · 首次发声自动加载）"
+                        else -> "电脑已连接，但显卡仅剩 ${res.freeVramMb} MB 显存，请先释放 4GB 显存"
+                    }
+                } else {
+                    voiceCloneStatusText = "暂未连上电脑克隆服务（断连时自动退回晓伊）"
+                    if (!silent && res.error.isNotBlank()) {
+                        showNotice("克隆服务暂不可用：${res.error}")
+                    }
+                }
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun pickVoiceAudioToImport() {
+        onPickVoiceAudio?.invoke()
+    }
+
+    fun stageVoiceAudioFromUri(uri: Uri) {
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val cr = context.contentResolver
+                    var displayName = "sample.wav"
+                    cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            displayName = c.getString(0)?.takeIf { it.isNotBlank() } ?: displayName
+                        }
+                    }
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取音频文件")
+                    if (bytes.size > 24 * 1024 * 1024) {
+                        throw IllegalStateException("音频文件不能超过 24 MB")
+                    }
+                    displayName to bytes
+                }
+                pendingVoiceImportFileName = loaded.first
+                pendingVoiceImportBytes = loaded.second
+                showVoiceImportDialog = true
+            } catch (e: Exception) {
+                showNotice("读取音频失败：${friendlyError(e)}")
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun startVoiceSampleCapture() {
+        val launchRecord = {
+            voiceSampleElapsedSec = 0f
+            voiceSampleRecording = true
+            localVoiceEngine.startSampleRecording(
+                onAmplitude = { voiceAmplitude = it },
+                onElapsedSec = { voiceSampleElapsedSec = it },
+                onError = { msg ->
+                    voiceSampleRecording = false
+                    showNotice(msg)
+                },
+            )
+        }
+        val requester = onRequestRecordAudioPermission
+        if (requester != null) requester(launchRecord) else launchRecord()
+    }
+
+    fun stopVoiceSampleCapture() {
+        if (!voiceSampleRecording) return
+        voiceSampleRecording = false
+        voiceAmplitude = 0f
+        val wav = localVoiceEngine.stopSampleRecordingToWav()
+        if (wav == null || wav.size <= 44) {
+            showNotice("录音太短，请至少录 2–8 秒清晰人声")
+            return
+        }
+        pendingVoiceImportFileName = "record-${System.currentTimeMillis()}.wav"
+        pendingVoiceImportBytes = wav
+        showVoiceImportDialog = true
+    }
+
+    fun cancelVoiceSampleCapture() {
+        voiceSampleRecording = false
+        voiceSampleElapsedSec = 0f
+        localVoiceEngine.cancelSampleRecording()
+    }
+
+    fun confirmImportPendingVoice(voiceName: String) {
+        val cleanName = voiceName.trim()
+        val bytes = pendingVoiceImportBytes
+        if (cleanName.isBlank() || bytes == null) {
+            showNotice("请输入音色名称")
+            return
+        }
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        if (url.isEmpty()) {
+            showNotice("请先配置电脑克隆服务地址")
+            return
+        }
+        showVoiceImportDialog = false
+        scope.launch {
+            voiceCloneBusy = true
+            try {
+                val (item, err) = withContext(Dispatchers.IO) {
+                    VoiceCloneClient.importVoice(url, token, cleanName, pendingVoiceImportFileName, bytes)
+                }
+                if (item != null) {
+                    pendingVoiceImportBytes = null
+                    pendingVoiceImportFileName = ""
+                    clonedVoices = listOf(item) + clonedVoices.filterNot { it.id == item.id }
+                    selectedClonedVoiceId = item.id
+                    prefs.setClonedVoiceId(item.id)
+                    voiceTtsMode = VoiceTtsMode.Cloned
+                    prefs.setVoiceTtsMode(VoiceTtsMode.Cloned.key)
+                    showNotice("音色「${item.name}」导入成功，已自动启用")
+                } else {
+                    showNotice("导入失败：$err")
+                }
+            } finally {
+                voiceCloneBusy = false
+            }
+        }
+    }
+
+    fun dismissVoiceImportDialog() {
+        showVoiceImportDialog = false
+        pendingVoiceImportBytes = null
+        pendingVoiceImportFileName = ""
+    }
+
+    fun deleteClonedVoice(voiceId: String) {
+        val url = voiceCloneUrl.trim()
+        val token = voiceCloneToken.trim()
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { VoiceCloneClient.deleteVoice(url, token, voiceId) }
+            if (ok) {
+                clonedVoices = clonedVoices.filterNot { it.id == voiceId }
+                if (selectedClonedVoiceId == voiceId) {
+                    selectedClonedVoiceId = clonedVoices.firstOrNull()?.id.orEmpty()
+                    prefs.setClonedVoiceId(selectedClonedVoiceId)
+                }
+                showNotice("已删除音色")
+            } else {
+                showNotice("删除失败，请检查克隆服务连接")
+            }
+        }
     }
 
     fun toggleVoiceOnlineTts() {
@@ -1772,6 +2008,8 @@ class WeftAppState(
             val idx = EDGE_VOICE_SPEAKERS.indexOfFirst { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }
             val next = EDGE_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % EDGE_VOICE_SPEAKERS.size]
             edgeVoiceShortName = next.id
+            voiceTtsMode = VoiceTtsMode.Online
+            prefs.setVoiceTtsMode(VoiceTtsMode.Online.key)
             showNotice("语音音色：${next.label}")
         } else {
             val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }

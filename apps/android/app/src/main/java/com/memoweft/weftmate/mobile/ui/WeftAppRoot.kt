@@ -43,6 +43,7 @@ import com.memoweft.weftmate.mobile.ui.chat.ChatDrawerSheet
 import com.memoweft.weftmate.mobile.ui.chat.ChatScreen
 import com.memoweft.weftmate.mobile.ui.chat.VoiceCallOverlay
 import com.memoweft.weftmate.mobile.ui.chat.VoiceGestureOverlay
+import com.memoweft.weftmate.mobile.ui.chat.VoiceImportNameDialog
 import com.memoweft.weftmate.mobile.ui.chat.VoiceModelDownloadDialog
 import com.memoweft.weftmate.mobile.ui.components.WeftNoticeToast
 import com.memoweft.weftmate.mobile.ui.settings.SettingsScreen
@@ -183,6 +184,10 @@ fun WeftAppRoot(
                     state = state,
                     onDismiss = { state.showVoiceDownloadDialog = false },
                 )
+            }
+
+            if (state.showVoiceImportDialog && state.pendingVoiceImportBytes != null) {
+                VoiceImportNameDialog(state = state)
             }
 
             if (state.showUpdateDialog && state.availableUpdate != null) {

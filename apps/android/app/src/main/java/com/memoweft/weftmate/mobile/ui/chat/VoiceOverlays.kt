@@ -58,6 +58,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -104,6 +105,7 @@ import com.memoweft.weftmate.mobile.core.LOCAL_VOICE_SPEAKERS
 import com.memoweft.weftmate.mobile.core.TimelineRow
 import com.memoweft.weftmate.mobile.core.VoiceBarZone
 import com.memoweft.weftmate.mobile.core.VoiceCallPhase
+import com.memoweft.weftmate.mobile.core.VoiceTtsMode
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import kotlin.math.PI
 import kotlin.math.cos
@@ -1116,9 +1118,20 @@ private fun VoiceCallSpeakerSheet(
     val textMain = if (dark) Color(0xFFF8FAFC) else Color(0xFF161922)
     val textSub = if (dark) Color(0xFF8B98AD) else Color(0xFF6B7280)
     val accent = if (dark) Color(0xFF7DD3FC) else Color(0xFF2563EB)
+    var activeTab by remember { mutableStateOf(state.voiceTtsMode) }
+    var showServerDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == VoiceTtsMode.Cloned && state.voiceCloneUrl.isNotBlank()) {
+            state.refreshClonedVoices(silent = true)
+        }
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (state.voiceSampleRecording) state.cancelVoiceSampleCapture()
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = sheetBg,
         contentColor = textMain,
@@ -1128,7 +1141,7 @@ private fun VoiceCallSpeakerSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 22.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1142,42 +1155,38 @@ private fun VoiceCallSpeakerSheet(
                     color = textMain,
                 )
 
-                // Compact borderless segmented switch: 在线人声 / 纯离线
+                // Clean borderless 3-tab segmented switch: 克隆 / 在线 / 离线
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = trackBg,
                 ) {
                     Row(modifier = Modifier.padding(3.dp)) {
-                        val onlineSelected = state.voicePreferOnlineTts
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { state.updateVoicePreferOnlineTts(true) },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (onlineSelected) activeCard else Color.Transparent,
-                        ) {
-                            Text(
-                                text = "在线人声",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (onlineSelected) FontWeight.Medium else FontWeight.Normal,
-                                color = if (onlineSelected) textMain else textSub,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { state.updateVoicePreferOnlineTts(false) },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (!onlineSelected) activeCard else Color.Transparent,
-                        ) {
-                            Text(
-                                text = "离线",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (!onlineSelected) FontWeight.Medium else FontWeight.Normal,
-                                color = if (!onlineSelected) textMain else textSub,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
+                        listOf(
+                            VoiceTtsMode.Cloned to "我的音色",
+                            VoiceTtsMode.Online to "在线",
+                            VoiceTtsMode.Offline to "离线",
+                        ).forEach { (tab, label) ->
+                            val selected = activeTab == tab
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        activeTab = tab
+                                        if (tab != VoiceTtsMode.Cloned || state.clonedVoices.isNotEmpty()) {
+                                            state.selectVoiceTtsMode(tab)
+                                        }
+                                    },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) activeCard else Color.Transparent,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (selected) textMain else textSub,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1188,89 +1197,283 @@ private fun VoiceCallSpeakerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.voicePreferOnlineTts) {
-                    EDGE_VOICE_SPEAKERS.forEach { option ->
-                        val selected = state.edgeVoiceShortName == option.id || state.edgeVoiceShortName == option.shortName
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    state.selectEdgeVoice(option.id)
-                                    onDismiss()
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) activeCard else Color.Transparent,
+                when (activeTab) {
+                    VoiceTtsMode.Cloned -> {
+                        // Status line + server settings trigger
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Row(
+                            Text(
+                                text = state.voiceCloneStatusText.ifBlank {
+                                    if (state.voiceCloneUrl.isBlank()) "未配置电脑克隆服务" else "连接中…"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textSub,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "服务设置",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showServerDialog = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        // Import actions: pick audio file OR record 5s sample live
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !state.voiceCloneBusy && !state.voiceSampleRecording) {
+                                        state.pickVoiceAudioToImport()
+                                    },
+                                shape = RoundedCornerShape(14.dp),
+                                color = trackBg,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.wm_plus),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = textMain,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "导入音频",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = textMain,
+                                    )
+                                }
+                            }
+
+                            val recording = state.voiceSampleRecording
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !state.voiceCloneBusy) {
+                                        if (recording) state.stopVoiceSampleCapture() else state.startVoiceSampleCapture()
+                                    },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (recording) Color(0xFFE5484D) else trackBg,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(if (recording) R.drawable.wm_stop else R.drawable.wm_mic),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (recording) Color.White else textMain,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (recording) String.format("完成 %.1fs", state.voiceSampleElapsedSec) else "现场录 5 秒",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (recording) Color.White else textMain,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.voiceCloneBusy) {
+                            LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = accent,
+                            )
+                        }
+
+                        if (state.clonedVoices.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "还没有导入音色，选一段 4–12 秒清晰女声音频即可免费克隆",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textSub,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        } else {
+                            state.clonedVoices.forEach { item ->
+                                val selected = state.voiceTtsMode == VoiceTtsMode.Cloned && state.selectedClonedVoiceId == item.id
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            state.selectClonedVoice(item.id)
+                                            onDismiss()
+                                        },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) activeCard else Color.Transparent,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = item.name,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = textMain,
+                                            )
+                                            Text(
+                                                text = "电脑 IndexTTS-2.5 · 参考音频 ${item.durationSec}s",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = textSub,
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (selected) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.wm_check),
+                                                    contentDescription = "已选中",
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = accent,
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { state.deleteClonedVoice(item.id) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.wm_trash),
+                                                    contentDescription = "删除音色",
+                                                    modifier = Modifier.size(15.dp),
+                                                    tint = textSub.copy(alpha = 0.72f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VoiceTtsMode.Online -> {
+                        EDGE_VOICE_SPEAKERS.forEach { option ->
+                            val selected = state.voiceTtsMode == VoiceTtsMode.Online &&
+                                (state.edgeVoiceShortName == option.id || state.edgeVoiceShortName == option.shortName)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        state.selectEdgeVoice(option.id)
+                                        onDismiss()
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) activeCard else Color.Transparent,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = textMain,
+                                        )
+                                        if (option.description.isNotBlank()) {
+                                            Text(
+                                                text = option.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = textSub,
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.wm_check),
+                                            contentDescription = "已选中",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VoiceTtsMode.Offline -> {
+                        LOCAL_VOICE_SPEAKERS.forEach { option ->
+                            val selected = state.voiceTtsMode == VoiceTtsMode.Offline && state.voiceSpeakerId == option.id
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        state.selectLocalVoiceSpeaker(option.id)
+                                        onDismiss()
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) activeCard else Color.Transparent,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
                                     Text(
                                         text = option.label,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         color = textMain,
                                     )
-                                    if (option.description.isNotBlank()) {
-                                        Text(
-                                            text = option.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = textSub,
+                                    if (selected) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.wm_check),
+                                            contentDescription = "已选中",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = accent,
                                         )
                                     }
-                                }
-                                if (selected) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.wm_check),
-                                        contentDescription = "已选中",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = accent,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    LOCAL_VOICE_SPEAKERS.forEach { option ->
-                        val selected = state.voiceSpeakerId == option.id
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    state.selectLocalVoiceSpeaker(option.id)
-                                    onDismiss()
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) activeCard else Color.Transparent,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = textMain,
-                                )
-                                if (selected) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.wm_check),
-                                        contentDescription = "已选中",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = accent,
-                                    )
                                 }
                             }
                         }
@@ -1281,6 +1484,96 @@ private fun VoiceCallSpeakerSheet(
             Spacer(Modifier.height(10.dp))
         }
     }
+
+    if (showServerDialog) {
+        var urlInput by remember { mutableStateOf(state.voiceCloneUrl) }
+        var tokenInput by remember { mutableStateOf(state.voiceCloneToken) }
+        AlertDialog(
+            onDismissRequest = { showServerDialog = false },
+            title = { Text("电脑语音克隆服务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("服务地址") },
+                        placeholder = { Text("https://.../voice-clone") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("访问口令（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    state.saveVoiceCloneServer(urlInput, tokenInput)
+                    showServerDialog = false
+                }) { Text("保存并刷新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showServerDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+fun VoiceImportNameDialog(state: WeftAppState) {
+    val defaultName = remember(state.pendingVoiceImportFileName) {
+        state.pendingVoiceImportFileName
+            .substringBeforeLast('.')
+            .takeIf { it.isNotBlank() && !it.startsWith("record-") }
+            ?.take(16)
+            ?: "我的女声"
+    }
+    var nameInput by remember(state.pendingVoiceImportFileName) { mutableStateOf(defaultName) }
+
+    AlertDialog(
+        onDismissRequest = { state.dismissVoiceImportDialog() },
+        title = {
+            Text(
+                text = "给导入的音色起个名字",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "已选音频：${state.pendingVoiceImportFileName}（将上传至你电脑的 IndexTTS-2.5 引擎）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(24) },
+                    label = { Text("音色名称") },
+                    placeholder = { Text("例如：温柔学姐") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = nameInput.isNotBlank(),
+                onClick = { state.confirmImportPendingVoice(nameInput) },
+            ) {
+                Text("确认导入")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { state.dismissVoiceImportDialog() }) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 /**

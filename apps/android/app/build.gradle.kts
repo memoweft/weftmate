@@ -11,6 +11,8 @@ val appVersionName = providers.gradleProperty("weftmateVersionName").orElse("0.8
 val appBuildId = providers.gradleProperty("weftmateBuildId").orElse("20261202-66").get()
 val updateFeedUrl = providers.gradleProperty("weftmateUpdateFeedUrl")
     .orElse("https://weftmate.com/updates/android/preview/latest.json").get()
+val voiceCloneUrl = providers.gradleProperty("weftmateVoiceCloneUrl").orElse("").get()
+val voiceCloneToken = providers.gradleProperty("weftmateVoiceCloneToken").orElse("").get()
 val qaProfile = providers.gradleProperty("weftmateQaProfile").orElse("false").get().toBooleanStrict()
 require(!qaProfile || providers.gradleProperty("weftmateApplicationId").orNull in
     setOf("com.memoweft.weftmate.mobile.and4qa", "com.memoweft.weftmate.mobile.and12qa"))
@@ -44,6 +46,8 @@ android {
         buildConfigField("String", "UPDATE_CHANNEL", "\"$updateChannel\"")
         buildConfigField("String", "BUILD_ID", "\"$appBuildId\"")
         buildConfigField("String", "UPDATE_FEED_URL", "\"$updateFeedUrl\"")
+        buildConfigField("String", "DEFAULT_VOICE_CLONE_URL", "\"$voiceCloneUrl\"")
+        buildConfigField("String", "DEFAULT_VOICE_CLONE_TOKEN", "\"$voiceCloneToken\"")
         buildConfigField("boolean", "NATIVE_UI", providers.gradleProperty("weftmateNativeUi").orElse("true").get())
         buildConfigField("boolean", "LOCAL_VOICE_ENGINE_AVAILABLE", (sherpaOnnxAar != null).toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
