@@ -622,9 +622,10 @@ class LocalVoiceEngine(
         clip: PreparedSpeechClip,
         generation: Int = speakGeneration.get(),
         onAmplitude: (Float) -> Unit = {},
+        onProgress: (Float) -> Unit = {},
     ): Boolean = when (clip) {
-        is PreparedSpeechClip.EdgeMp3 -> playEdgeMp3Bytes(clip.mp3Bytes, generation, onAmplitude)
-        is PreparedSpeechClip.OfflinePcm -> playPcm16Samples(clip.pcm16, clip.sampleRate, generation, onAmplitude)
+        is PreparedSpeechClip.EdgeMp3 -> playEdgeMp3Bytes(clip.mp3Bytes, generation, onAmplitude, onProgress)
+        is PreparedSpeechClip.OfflinePcm -> playPcm16Samples(clip.pcm16, clip.sampleRate, generation, onAmplitude, onProgress)
     }
 
     suspend fun speakOnlineOrOffline(
@@ -654,6 +655,7 @@ class LocalVoiceEngine(
         mp3: ByteArray,
         generation: Int,
         onAmplitude: (Float) -> Unit,
+        onProgress: (Float) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         if (generation != speakGeneration.get()) return@withContext false
         speakingFlag.set(true)
@@ -688,13 +690,22 @@ class LocalVoiceEngine(
             mp.start()
 
             var phase = 0f
+            val totalDurationMs = runCatching { mp.duration }.getOrDefault(0)
             while (!finished.get() && generation == speakGeneration.get() && speakingFlag.get()) {
                 val stillPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
                 if (!stillPlaying && finished.get()) break
                 phase += 0.55f
                 val syntheticAmp = (0.35f + 0.35f * kotlin.math.abs(kotlin.math.sin(phase.toDouble())).toFloat())
-                scope.launch(Dispatchers.Main) { onAmplitude(syntheticAmp) }
+                val posMs = runCatching { mp.currentPosition }.getOrDefault(0)
+                val progress = if (totalDurationMs > 0) (posMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                scope.launch(Dispatchers.Main) {
+                    onAmplitude(syntheticAmp)
+                    onProgress(progress)
+                }
                 delay(45L)
+            }
+            if (generation == speakGeneration.get()) {
+                scope.launch(Dispatchers.Main) { onProgress(1f) }
             }
             generation == speakGeneration.get()
         } catch (t: Throwable) {
@@ -719,6 +730,7 @@ class LocalVoiceEngine(
         sampleRate: Int,
         generation: Int,
         onAmplitude: (Float) -> Unit,
+        onProgress: (Float) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         if (generation != speakGeneration.get()) return@withContext false
         speakingFlag.set(true)
@@ -775,11 +787,18 @@ class LocalVoiceEngine(
                     i += step
                 }
                 val amp = (sqrt(sumSq / n.coerceAtLeast(1)).toFloat() * 4.5f).coerceIn(0.08f, 1f)
-                scope.launch(Dispatchers.Main) { onAmplitude(amp) }
+                val progress = if (pcm16.isNotEmpty()) (offset.toFloat() / pcm16.size.toFloat()).coerceIn(0f, 1f) else 1f
+                scope.launch(Dispatchers.Main) {
+                    onAmplitude(amp)
+                    onProgress(progress)
+                }
 
                 val written = createdTrack.write(pcm16, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
                 offset += written
+            }
+            if (generation == speakGeneration.get()) {
+                scope.launch(Dispatchers.Main) { onProgress(1f) }
             }
             generation == speakGeneration.get()
         } catch (t: Throwable) {

@@ -99,6 +99,8 @@ class WeftAppState(
         private set
     var voiceCallAiSubtitle by mutableStateOf("")
         private set
+    var voiceCallSpeakProgress by mutableFloatStateOf(0f)
+        private set
     var voiceSpeakerId by mutableStateOf(LOCAL_VOICE_SPEAKERS.first().id)
         private set
     var voicePreferOnlineTts by mutableStateOf(true)
@@ -1575,6 +1577,7 @@ class WeftAppState(
         if (clean.isBlank() || !voiceCallActive) return
         voiceCallUserSubtitle = clean
         voiceCallAiSubtitle = ""
+        voiceCallSpeakProgress = 0f
         voiceCallPhase = VoiceCallPhase.Thinking
         voiceAmplitude = 0f
         localVoiceEngine.stopSpeaking()
@@ -1592,14 +1595,20 @@ class WeftAppState(
             val prefetchQueue = Channel<Pair<String, Deferred<PreparedSpeechClip?>>>(capacity = 4)
             try {
                 coroutineScope {
-                    // Consumer: plays prefetched audio clips back-to-back with ~0ms gap
+                    // Consumer: plays prefetched audio clips back-to-back with ~0ms gap and tracks real scroll progress
                     val playerJob = launch {
+                        var spokenCharsSoFar = 0
                         for ((chunkText, deferredClip) in prefetchQueue) {
                             if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
                             val clip = deferredClip.await() ?: continue
                             if (!voiceCallActive || gen != localVoiceEngine.currentSpeakGeneration()) break
                             voiceCallPhase = VoiceCallPhase.Speaking
-                            voiceCallAiSubtitle = chunkText
+                            val cleanChunk = stripMarkdownForSpeech(chunkText)
+                            if (voiceCallAiSubtitle.isBlank()) {
+                                voiceCallAiSubtitle = cleanChunk
+                            }
+                            val chunkLen = cleanChunk.length.coerceAtLeast(1)
+                            val chunkStart = spokenCharsSoFar
                             val ok = localVoiceEngine.playPreparedSpeechClip(
                                 clip = clip,
                                 generation = gen,
@@ -1608,7 +1617,15 @@ class WeftAppState(
                                         voiceAmplitude = amp
                                     }
                                 },
+                                onProgress = { clipFrac ->
+                                    if (voiceCallActive && gen == localVoiceEngine.currentSpeakGeneration()) {
+                                        val totalLen = voiceCallAiSubtitle.length.coerceAtLeast(chunkStart + chunkLen)
+                                        val currentPos = chunkStart + chunkLen * clipFrac
+                                        voiceCallSpeakProgress = (currentPos / totalLen.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                },
                             )
+                            spokenCharsSoFar += chunkLen
                             if (!ok) break
                         }
                     }
@@ -1639,8 +1656,9 @@ class WeftAppState(
                                         val delta = fullText.substring(consumedChars)
                                         consumedChars = fullText.length
                                         pendingBuffer += delta
-                                        if (!emittedAny) {
-                                            voiceCallAiSubtitle = fullText.takeLast(160)
+                                        val displayClean = stripMarkdownForSpeech(fullText)
+                                        if (displayClean.isNotBlank()) {
+                                            voiceCallAiSubtitle = displayClean
                                         }
                                     }
                                     val durableFinal = !lastAssistant.streaming && fullText.isNotBlank()

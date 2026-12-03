@@ -25,6 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,6 +86,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -554,36 +559,77 @@ fun VoiceCallOverlay(
 
                         val primaryCaption = when {
                             phase == VoiceCallPhase.Speaking && state.voiceCallAiSubtitle.isNotBlank() -> state.voiceCallAiSubtitle
+                            phase == VoiceCallPhase.Thinking && state.voiceCallAiSubtitle.isNotBlank() -> state.voiceCallAiSubtitle
                             phase == VoiceCallPhase.Thinking && state.voiceCallUserSubtitle.isNotBlank() -> state.voiceCallUserSubtitle
                             phase == VoiceCallPhase.Muted -> ""
-                            state.voiceCallAiSubtitle.isNotBlank() && state.voiceCallUserSubtitle.isBlank() -> state.voiceCallAiSubtitle
+                            state.voiceCallAiSubtitle.isNotBlank() -> state.voiceCallAiSubtitle
                             state.voiceCallUserSubtitle.isNotBlank() -> state.voiceCallUserSubtitle
                             else -> ""
                         }
 
-                        if (primaryCaption.isNotBlank()) {
-                            Text(
-                                text = primaryCaption,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = captionColor,
-                                textAlign = TextAlign.Center,
-                                lineHeight = 25.sp,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        TeleprompterCaptionBox(
+                            text = primaryCaption,
+                            isSpeaking = phase == VoiceCallPhase.Speaking,
+                            speakProgress = state.voiceCallSpeakProgress,
+                            textColor = captionColor,
+                            fadeTopColor = bgMid,
+                            fadeBottomColor = bgBottom,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(164.dp),
+                        )
                     }
                 }
 
-                // Bottom Dock: Three clean borderless flagship circles (no wireframe strokes, no micro-label clutter)
-                Row(
+                // Bottom Dock: Three clean borderless flagship circles + swipe-up gesture to reveal full chat messages
+                val swipeThresholdPx = with(LocalDensity.current) { 44.dp.toPx() }
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 44.dp, vertical = 34.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .pointerInput(Unit) {
+                            var dragSum = 0f
+                            var opened = false
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragSum = 0f
+                                    opened = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragSum += dragAmount
+                                    if (!opened && dragSum < -swipeThresholdPx) {
+                                        opened = true
+                                        showTranscriptSheet = true
+                                    }
+                                },
+                            )
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Subtle swipe-up affordance indicator (tap or swipe up to view full messages)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { showTranscriptSheet = true }
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(subColor.copy(alpha = 0.28f)),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 44.dp, end = 44.dp, top = 8.dp, bottom = 30.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                     // Left: Mute / Unmute (borderless tonal circle -> high-contrast inverted when muted)
                     val muteBg by animateColorAsState(
                         targetValue = if (state.voiceCallMuted) invertedBg else tonalSurface,
@@ -697,6 +743,7 @@ fun VoiceCallOverlay(
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -1234,6 +1281,113 @@ private fun VoiceCallSpeakerSheet(
     }
 }
 
+/**
+ * Smooth bottom-up teleprompter / lyric-scroll caption view:
+ * - Zero truncation (`...`): renders the full reply cleanly in a scrollable reading window
+ * - Glides smoothly upward from bottom to top synced with live audio playback progress
+ * - Automatically yields whenever the user scrolls manually with their finger
+ * - Soft top & bottom gradient masks dissolve lines cleanly into the background
+ */
+@Composable
+private fun TeleprompterCaptionBox(
+    text: String,
+    isSpeaking: Boolean,
+    speakProgress: Float,
+    textColor: Color,
+    fadeTopColor: Color,
+    fadeBottomColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val scrollState = rememberScrollState()
+    var lastUserInteractAt by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(scrollState.isScrollInProgress) {
+        if (scrollState.isScrollInProgress) {
+            lastUserInteractAt = System.currentTimeMillis()
+        }
+    }
+
+    // Reset to top whenever a brand-new reply begins
+    LaunchedEffect(text.take(18)) {
+        if (text.isNotBlank() && scrollState.value > 0 && speakProgress < 0.08f) {
+            scrollState.scrollTo(0)
+        }
+    }
+
+    // Auto-scroll smoothly upward synced to speaking progress (or bottom as streaming text arrives)
+    LaunchedEffect(speakProgress, text.length, isSpeaking, scrollState.maxValue) {
+        if (text.isBlank() || scrollState.maxValue <= 0) return@LaunchedEffect
+        val userRecentlyTouched = scrollState.isScrollInProgress ||
+            (System.currentTimeMillis() - lastUserInteractAt < 3_500L)
+        if (userRecentlyTouched) return@LaunchedEffect
+
+        val targetY = if (isSpeaking) {
+            // Keep spoken line comfortably centered in the viewport as progress moves 0 -> 1
+            val lead = ((speakProgress - 0.14f) / 0.80f).coerceIn(0f, 1f)
+            (scrollState.maxValue * lead).toInt()
+        } else {
+            scrollState.maxValue
+        }
+        if (kotlin.math.abs(targetY - scrollState.value) > 4) {
+            scrollState.animateScrollTo(
+                value = targetY,
+                animationSpec = tween(durationMillis = if (isSpeaking) 260 else 320, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = text.isNotBlank(),
+        enter = fadeIn(tween(260)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 3 },
+        exit = fadeOut(tween(180)),
+        modifier = modifier,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(top = 20.dp, bottom = 34.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = textColor,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 26.sp,
+                )
+            }
+
+            // Soft top fade mask
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(fadeTopColor.copy(alpha = 0.94f), Color.Transparent),
+                        ),
+                    ),
+            )
+
+            // Soft bottom fade mask
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, fadeBottomColor.copy(alpha = 0.94f)),
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceCallTranscriptSheet(
@@ -1242,12 +1396,11 @@ private fun VoiceCallTranscriptSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetBg = if (dark) Color(0xFF101726) else Color(0xFFFAF8F3)
+    val sheetBg = if (dark) Color(0xFF0E131F) else Color(0xFFFAF8F3)
     val textMain = if (dark) Color(0xFFF8FAFC) else Color(0xFF161922)
-    val textSub = if (dark) Color(0xFF94A3B8) else Color(0xFF6B7280)
-    val userBubbleBg = if (dark) Color(0xFF1E3A5F) else Color(0xFFDBEAFE)
+    val textSub = if (dark) Color(0xFF8B98AD) else Color(0xFF6B7280)
+    val userBubbleBg = if (dark) Color(0xFF1E3A5F) else Color(0xFFE3ECFA)
     val aiBubbleBg = if (dark) Color.White.copy(alpha = 0.06f) else Color.White
-    val borderCol = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFF161922).copy(alpha = 0.08f)
 
     val messages = remember(state.timeline) {
         state.timeline.mapNotNull { row ->
@@ -1256,7 +1409,13 @@ private fun VoiceCallTranscriptSheet(
                 is TimelineRow.AssistantMessage -> if (row.text.isNotBlank()) Triple(row.id, false, row.text) else null
                 else -> null
             }
-        }.takeLast(20)
+        }.takeLast(30)
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size, messages.lastOrNull()?.third?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
     }
 
     ModalBottomSheet(
@@ -1268,7 +1427,7 @@ private fun VoiceCallTranscriptSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.62f)
+                .fillMaxHeight(0.66f)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp),
         ) {
@@ -1307,6 +1466,7 @@ private fun VoiceCallTranscriptSheet(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -1321,12 +1481,12 @@ private fun VoiceCallTranscriptSheet(
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (isUser) userBubbleBg else aiBubbleBg,
-                                border = if (isUser) null else BorderStroke(1.dp, borderCol),
                             ) {
                                 Text(
                                     text = text,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = textMain,
+                                    lineHeight = 22.sp,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 )
                             }
