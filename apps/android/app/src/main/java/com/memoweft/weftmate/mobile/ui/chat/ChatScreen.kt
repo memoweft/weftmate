@@ -43,6 +43,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -164,6 +165,19 @@ fun ChatScreen(
                         color = scheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
+                    if (state.connection.isComputerConnected && !state.connection.isOnline) {
+                        TextButton(
+                            onClick = { state.retryComputerConnection() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "重试",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onErrorContainer,
+                            )
+                        }
+                    }
                 }
             }
         }

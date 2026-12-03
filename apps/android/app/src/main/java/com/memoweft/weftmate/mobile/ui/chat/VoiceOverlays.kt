@@ -1118,7 +1118,11 @@ private fun VoiceCallSpeakerSheet(
     val textMain = if (dark) Color(0xFFF8FAFC) else Color(0xFF161922)
     val textSub = if (dark) Color(0xFF8B98AD) else Color(0xFF6B7280)
     val accent = if (dark) Color(0xFF7DD3FC) else Color(0xFF2563EB)
-    var activeTab by remember { mutableStateOf(state.voiceTtsMode) }
+    var activeTab by remember {
+        mutableStateOf(
+            if (state.voiceTtsMode == VoiceTtsMode.Cloned) VoiceTtsMode.Cloned else VoiceTtsMode.Online,
+        )
+    }
     var showServerDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab) {
@@ -1155,7 +1159,7 @@ private fun VoiceCallSpeakerSheet(
                     color = textMain,
                 )
 
-                // Clean borderless 3-tab segmented switch: 克隆 / 在线 / 离线
+                // Clean borderless 2-tab segmented switch: 我的音色 / 在线
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = trackBg,
@@ -1164,7 +1168,6 @@ private fun VoiceCallSpeakerSheet(
                         listOf(
                             VoiceTtsMode.Cloned to "我的音色",
                             VoiceTtsMode.Online to "在线",
-                            VoiceTtsMode.Offline to "离线",
                         ).forEach { (tab, label) ->
                             val selected = activeTab == tab
                             Surface(
@@ -1389,7 +1392,7 @@ private fun VoiceCallSpeakerSheet(
                         }
                     }
 
-                    VoiceTtsMode.Online -> {
+                    VoiceTtsMode.Online, VoiceTtsMode.Offline -> {
                         EDGE_VOICE_SPEAKERS.forEach { option ->
                             val selected = state.voiceTtsMode == VoiceTtsMode.Online &&
                                 (state.edgeVoiceShortName == option.id || state.edgeVoiceShortName == option.shortName)
@@ -1426,46 +1429,6 @@ private fun VoiceCallSpeakerSheet(
                                             )
                                         }
                                     }
-                                    if (selected) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.wm_check),
-                                            contentDescription = "已选中",
-                                            modifier = Modifier.size(18.dp),
-                                            tint = accent,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    VoiceTtsMode.Offline -> {
-                        LOCAL_VOICE_SPEAKERS.forEach { option ->
-                            val selected = state.voiceTtsMode == VoiceTtsMode.Offline && state.voiceSpeakerId == option.id
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        state.selectLocalVoiceSpeaker(option.id)
-                                        onDismiss()
-                                    },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (selected) activeCard else Color.Transparent,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = option.label,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = textMain,
-                                    )
                                     if (selected) {
                                         Icon(
                                             painter = painterResource(R.drawable.wm_check),

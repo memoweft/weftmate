@@ -52,7 +52,10 @@ enum class VoiceTtsMode(val key: String) {
     ;
 
     companion object {
-        fun fromKey(key: String?): VoiceTtsMode = entries.firstOrNull { it.key == key } ?: Online
+        fun fromKey(key: String?): VoiceTtsMode = when (key) {
+            Cloned.key -> Cloned
+            else -> Online
+        }
     }
 }
 
@@ -710,44 +713,17 @@ class LocalVoiceEngine(
             if (generation != speakGeneration.get()) return@withContext null
         }
 
-        if (ttsMode != VoiceTtsMode.Offline && preferOnline) {
-            val mp3 = runCatching {
-                EdgeTtsClient.synthesizeMp3(
-                    text = clean,
-                    voiceShortName = edgeVoiceShortName,
-                    isCancelled = { generation != speakGeneration.get() },
-                )
-            }.getOrNull()
-            if (mp3 != null && mp3.isNotEmpty() && generation == speakGeneration.get()) {
-                return@withContext PreparedSpeechClip.EdgeMp3(clean, mp3)
-            }
-            if (generation != speakGeneration.get()) return@withContext null
-        }
-
-        if (!ensureTtsReady()) return@withContext null
-        val tts = ttsObj ?: return@withContext null
-        val generated = runCatching {
-            synchronized(ttsSynthLock) {
-                if (generation != speakGeneration.get()) return@synchronized null
-                val genMethod = tts.javaClass.getMethod(
-                    "generate",
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    Float::class.javaPrimitiveType,
-                )
-                genMethod.invoke(tts, clean, offlineSpeakerId, speed)
-            }
-        }.getOrNull() ?: return@withContext null
-        if (generation != speakGeneration.get()) return@withContext null
-        val samples = runCatching {
-            generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
+        val mp3 = runCatching {
+            EdgeTtsClient.synthesizeMp3(
+                text = clean,
+                voiceShortName = edgeVoiceShortName,
+                isCancelled = { generation != speakGeneration.get() },
+            )
         }.getOrNull()
-        val sampleRate = runCatching {
-            (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
-                ?.takeIf { it in 8_000..48_000 }
-        }.getOrNull() ?: ttsSampleRate
-        if (samples == null || samples.isEmpty()) return@withContext null
-        PreparedSpeechClip.OfflinePcm(clean, floatToPcm16(samples), sampleRate)
+        if (mp3 != null && mp3.isNotEmpty() && generation == speakGeneration.get()) {
+            return@withContext PreparedSpeechClip.EdgeMp3(clean, mp3)
+        }
+        null
     }
 
     suspend fun playPreparedSpeechClip(

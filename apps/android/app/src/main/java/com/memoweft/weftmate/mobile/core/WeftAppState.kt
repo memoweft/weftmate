@@ -425,6 +425,10 @@ class WeftAppState(
 
         // Switching to Computer target
         if (connection.isComputerConnected && activeHost != null) {
+            if (!connection.isOnline) {
+                retryComputerConnection()
+                return
+            }
             if (chatTarget == ChatTarget.Computer && activeConversation?.isPhone != true) return
             phoneEngine.stopActiveReply()
             isRunning = false
@@ -513,6 +517,20 @@ class WeftAppState(
     }
 
     // ---- Computer Host Mode ----
+
+    fun retryComputerConnection() {
+        val host = activeHost ?: return
+        if (isLoadingChat) return
+        scope.launch {
+            refreshHostSession(host)
+        }
+    }
+
+    fun onAppResumed() {
+        if (chatTarget == ChatTarget.Computer && activeHost != null && !connection.isOnline && !isLoadingChat) {
+            retryComputerConnection()
+        }
+    }
 
     private suspend fun refreshHostSession(host: HostIdentity, allowCloudRefresh: Boolean = true) {
         isLoadingChat = true
@@ -1557,8 +1575,7 @@ class WeftAppState(
                     val ready = coroutineScope {
                         val a = async { localVoiceEngine.ensureAsrReady() }
                         val v = async { localVoiceEngine.ensureVadReady() }
-                        val t = async { localVoiceEngine.ensureTtsReady() }
-                        a.await() && v.await().also { t.await() }
+                        a.await() && v.await()
                     }
                     if (!voiceCallActive) return@launch
                     if (!ready) {
@@ -1780,10 +1797,11 @@ class WeftAppState(
     }
 
     fun selectVoiceTtsMode(mode: VoiceTtsMode) {
-        if (voiceTtsMode == mode) return
-        voiceTtsMode = mode
-        prefs.setVoiceTtsMode(mode.key)
-        if (mode == VoiceTtsMode.Cloned) {
+        val normalized = if (mode == VoiceTtsMode.Cloned) VoiceTtsMode.Cloned else VoiceTtsMode.Online
+        if (voiceTtsMode == normalized) return
+        voiceTtsMode = normalized
+        prefs.setVoiceTtsMode(normalized.key)
+        if (normalized == VoiceTtsMode.Cloned) {
             refreshClonedVoices(silent = false)
         }
     }
