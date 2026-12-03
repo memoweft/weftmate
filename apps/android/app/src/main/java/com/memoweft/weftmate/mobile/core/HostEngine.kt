@@ -34,6 +34,7 @@ data class HostChatMeta(
     val sessionId: String,
     val approvalMode: ApprovalMode,
     val lastOutcome: String = "",
+    val selectedModelProfileId: String = "",
 )
 
 data class HostChatEventsPage(
@@ -234,6 +235,8 @@ class HostEngine(
             projectName = projectName,
             updatedAt = row.cleanString("updatedAt").ifBlank { row.cleanString("lastActivityAt") },
             preview = preview,
+            selectedModelProfileId = row.cleanString("selectedModelProfileId")
+                .ifBlank { row.cleanString("modelProfileId") },
         )
     }
 
@@ -254,21 +257,100 @@ class HostEngine(
         parseChatRow(chat).copy(kind = "main")
     }
 
+    private fun resolveHostModelProfileId(host: HostIdentity, modelProfileId: String): String {
+        val trimmed = modelProfileId.trim()
+        if (trimmed.isNotBlank() && trimmed != "default") return trimmed
+        val models = runCatching {
+            val res = api.business(host, "/personal/v1/models", "GET", null)
+            res.optJSONArray("models").toObjects()
+        }.getOrDefault(emptyList())
+        return models.firstOrNull { it.optBoolean("selected", false) && it.optBoolean("configured", true) }
+            ?.cleanString("id")
+            ?.ifBlank { null }
+            ?: models.firstOrNull { it.optBoolean("configured", true) }?.cleanString("id").orEmpty()
+    }
+
+    private fun awaitSessionCommand(host: HostIdentity, initial: JSONObject): String {
+        var cmd = initial.optJSONObject("command") ?: initial
+        val cmdId = cmd.cleanString("commandId")
+        val deadline = System.currentTimeMillis() + 20_000L
+        while (cmd.cleanString("state") in setOf("pending", "dispatching") && System.currentTimeMillis() < deadline) {
+            Thread.sleep(250)
+            if (cmdId.isNotBlank()) {
+                cmd = runCatching {
+                    api.business(host, "/personal/v1/commands/$cmdId", "GET", null).optJSONObject("command")
+                }.getOrNull() ?: cmd
+            } else {
+                break
+            }
+        }
+        if (cmd.cleanString("state") == "rejected") {
+            throw ApiFailure(409, cmd.cleanString("errorCode").ifBlank { "OPERATION_FAILED" })
+        }
+        val sid = cmd.cleanString("sessionId")
+            .ifBlank { initial.cleanString("sessionId") }
+            .ifBlank { initial.optJSONObject("chat")?.cleanString("sessionId").orEmpty() }
+            .ifBlank { initial.optJSONObject("session")?.cleanString("sessionId").orEmpty() }
+        if (sid.isBlank()) throw ApiFailure(503, "SESSION_CREATE_TIMEOUT")
+        return sid
+    }
+
+    suspend fun resolveConversationForSession(
+        host: HostIdentity,
+        sessionId: String,
+        fallbackTitle: String = "新对话",
+        fallbackProject: HostProject? = null,
+    ): ChatConversation = withContext(Dispatchers.IO) {
+        val sid = sessionId.trim()
+        if (sid.isBlank()) throw ApiFailure(503, "SESSION_CREATE_TIMEOUT")
+        var resolvedChatId = ""
+        val deadline = System.currentTimeMillis() + 6_000L
+        while (resolvedChatId.isBlank() && System.currentTimeMillis() < deadline) {
+            resolvedChatId = runCatching {
+                val res = api.business(host, "/personal/v1/sessions/$sid/chat", "GET", null)
+                res.cleanString("chatId").ifBlank { res.optJSONObject("chat")?.cleanString("chatId").orEmpty() }
+            }.getOrDefault("")
+            if (resolvedChatId.isBlank()) Thread.sleep(200)
+        }
+        if (resolvedChatId.isNotBlank()) {
+            val chatObj = runCatching {
+                api.business(host, "/personal/v1/chats/$resolvedChatId", "GET", null).optJSONObject("chat")
+            }.getOrNull()
+            if (chatObj != null) {
+                val parsed = parseChatRow(chatObj)
+                return@withContext if (fallbackProject != null && parsed.projectId.isBlank()) {
+                    parsed.copy(
+                        productMode = "work",
+                        projectId = fallbackProject.id,
+                        projectName = parsed.projectName.ifBlank { fallbackProject.name },
+                    )
+                } else {
+                    parsed
+                }
+            }
+        }
+        val fromList = runCatching { listChats(host) }.getOrDefault(emptyList())
+            .firstOrNull { it.sessionId == sid || (resolvedChatId.isNotBlank() && it.id == resolvedChatId) }
+        if (fromList != null) return@withContext fromList
+        ChatConversation(
+            id = resolvedChatId.ifBlank { sid },
+            title = fallbackProject?.name ?: fallbackTitle,
+            isPhone = false,
+            kind = "side",
+            sessionId = sid,
+            productMode = if (fallbackProject != null) "work" else "chat",
+            projectId = fallbackProject?.id.orEmpty(),
+            projectName = fallbackProject?.name.orEmpty(),
+        )
+    }
+
     private suspend fun createHostSession(
         host: HostIdentity,
         hostId: String,
         modelProfileId: String,
     ): String = withContext(Dispatchers.IO) {
         val resolvedHostId = hostId.ifBlank { host.hostId }
-        val profile = modelProfileId.ifBlank {
-            runCatching {
-                val res = api.business(host, "/personal/v1/models", "GET", null)
-                res.optJSONArray("models").toObjects()
-                    .firstOrNull { it.optBoolean("configured", true) }
-                    ?.optString("id")
-                    .orEmpty()
-            }.getOrDefault("")
-        }
+        val profile = resolveHostModelProfileId(host, modelProfileId)
         if (profile.isBlank()) throw ApiFailure(400, "MODEL_UNAVAILABLE")
         val reqId = "native-create-${UUID.randomUUID()}"
         val payload = JSONObject()
@@ -277,20 +359,8 @@ class HostEngine(
             .put("targetDeviceId", resolvedHostId)
             .put("modelProfileId", profile)
             .put("waitForReceipt", true)
-        var cmd = api.postCommand(host, payload)
-        val deadline = System.currentTimeMillis() + 20_000L
-        while (cmd.optString("state") in setOf("pending", "dispatching") && System.currentTimeMillis() < deadline) {
-            Thread.sleep(250)
-            cmd = runCatching {
-                api.business(host, "/personal/v1/commands/by-request/$reqId", "GET", null).optJSONObject("command")
-            }.getOrNull() ?: cmd
-        }
-        if (cmd.optString("state") == "rejected") {
-            throw ApiFailure(409, cmd.optString("errorCode").ifBlank { "OPERATION_FAILED" })
-        }
-        val sid = cmd.cleanString("sessionId")
-        if (sid.isBlank()) throw ApiFailure(503, "SESSION_CREATE_TIMEOUT")
-        sid
+        val cmd = api.postCommand(host, payload)
+        awaitSessionCommand(host, cmd)
     }
 
     suspend fun createChat(
@@ -300,23 +370,7 @@ class HostEngine(
         title: String = "新对话",
     ): ChatConversation = withContext(Dispatchers.IO) {
         val sid = createHostSession(host, hostId, modelProfileId)
-        val resolvedChatId = runCatching {
-            api.business(host, "/personal/v1/sessions/$sid/chat", "GET", null).optString("chatId")
-        }.getOrDefault("")
-        if (resolvedChatId.isNotBlank()) {
-            val chatObj = runCatching {
-                api.business(host, "/personal/v1/chats/$resolvedChatId", "GET", null).optJSONObject("chat")
-            }.getOrNull()
-            if (chatObj != null) return@withContext parseChatRow(chatObj)
-        }
-        ChatConversation(
-            id = resolvedChatId.ifBlank { sid },
-            title = title,
-            isPhone = false,
-            kind = "side",
-            sessionId = sid,
-            productMode = "chat",
-        )
+        resolveConversationForSession(host, sid, fallbackTitle = title)
     }
 
     suspend fun createProjectWorkChat(
@@ -324,22 +378,12 @@ class HostEngine(
         project: HostProject,
         modelProfileId: String,
     ): ChatConversation = withContext(Dispatchers.IO) {
+        val profile = resolveHostModelProfileId(host, modelProfileId)
+        if (profile.isBlank()) throw ApiFailure(400, "MODEL_UNAVAILABLE")
         val reqId = "native-work-${UUID.randomUUID()}"
-        val res = api.createProjectSession(host, project.id, modelProfileId.ifBlank { "default" }, reqId)
-        val chat = res.optJSONObject("chat") ?: res.optJSONObject("session") ?: res
-        val sessionId = chat.optString("sessionId").ifBlank { res.optString("sessionId") }
-        val chatId = chat.optString("chatId").ifBlank { sessionId }
-        ChatConversation(
-            id = chatId,
-            title = chat.optString("displayTitle").ifBlank { project.name },
-            isPhone = false,
-            kind = "side",
-            sessionId = sessionId,
-            productMode = "work",
-            projectId = project.id,
-            projectName = project.name,
-            updatedAt = chat.optString("updatedAt"),
-        )
+        val res = api.createProjectSession(host, project.id, profile, reqId)
+        val sid = awaitSessionCommand(host, res)
+        resolveConversationForSession(host, sid, fallbackTitle = project.name, fallbackProject = project)
     }
 
     suspend fun fetchChatMeta(host: HostIdentity, chatId: String): HostChatMeta? = withContext(Dispatchers.IO) {
@@ -352,6 +396,8 @@ class HostEngine(
             sessionId = sessionId,
             approvalMode = ApprovalMode.fromKey(approval),
             lastOutcome = chat.cleanString("lastOutcome"),
+            selectedModelProfileId = chat.cleanString("selectedModelProfileId")
+                .ifBlank { chat.cleanString("modelProfileId") },
         )
     }
 
@@ -429,18 +475,7 @@ class HostEngine(
     suspend fun loadApprovals(host: HostIdentity, sessionId: String): List<ApprovalItem> = withContext(Dispatchers.IO) {
         if (sessionId.isBlank()) return@withContext emptyList()
         val res = runCatching { api.approvals(host, sessionId) }.getOrNull() ?: return@withContext emptyList()
-        res.optJSONArray("approvals").toObjects().map { row ->
-            ApprovalItem(
-                id = row.optString("approvalId").ifBlank { row.optString("id") },
-                sessionId = sessionId,
-                title = row.optString("title").ifBlank { row.optString("toolName").ifBlank { "需要确认操作" } },
-                detail = row.optString("summary").ifBlank { row.optString("description") },
-                command = row.optString("command").ifBlank { row.optString("path") },
-                category = row.optString("category"),
-                status = row.optString("status", "pending"),
-                outcome = row.optString("outcome", row.optString("decisionOutcome")),
-            )
-        }
+        res.optJSONArray("approvals").toObjects().map { row -> parseHostApprovalRow(row, sessionId) }
     }
 
     suspend fun decideApproval(
@@ -449,10 +484,19 @@ class HostEngine(
         approvalId: String,
         allow: Boolean,
         scope: String? = null,
-    ) = withContext(Dispatchers.IO) {
+        workProjectId: String? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
         val outcome = if (allow) "allowed-once" else "rejected"
         val reqId = "native-appr-${UUID.randomUUID()}"
-        api.decideApproval(host, sessionId, approvalId, reqId, outcome, if (allow) scope else null)
+        api.decideApproval(
+            host = host,
+            sessionId = sessionId,
+            approvalId = approvalId,
+            requestId = reqId,
+            outcome = outcome,
+            scope = if (allow) scope else null,
+            workProjectId = if (allow) workProjectId?.takeIf { it.isNotBlank() } else null,
+        )
     }
 
     suspend fun loadQuestions(host: HostIdentity, sessionId: String): List<QuestionItem> = withContext(Dispatchers.IO) {
@@ -654,13 +698,22 @@ class HostEngine(
         }
     }
 
-    suspend fun selectHostModel(host: HostIdentity, option: ModelOption) = withContext(Dispatchers.IO) {
+    suspend fun selectHostModel(
+        host: HostIdentity,
+        option: ModelOption,
+        sessionId: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val sid = sessionId?.trim()?.takeIf { it.isNotBlank() }
         if (option.serviceId.startsWith("model-service-") && option.endpoint.isNotBlank()) {
+            val body = JSONObject().put("modelId", option.endpoint)
+            if (sid != null) {
+                body.put("sessionId", sid)
+            }
             api.business(
                 host,
                 "/personal/v1/model-services/${option.serviceId}/select",
                 "POST",
-                JSONObject().put("modelId", option.endpoint),
+                body,
             )
         } else {
             api.business(
@@ -676,11 +729,12 @@ class HostEngine(
         val res = runCatching { api.projects(host) }.getOrNull() ?: return@withContext emptyList()
         res.optJSONArray("projects").toObjects().map { p ->
             HostProject(
-                id = p.optString("projectId").ifBlank { p.optString("id") },
-                name = p.optString("name").ifBlank { p.optString("displayName").ifBlank { "项目" } },
-                rootPath = p.optString("rootPath").ifBlank { p.optString("path") },
+                id = p.cleanString("projectId").ifBlank { p.cleanString("id") },
+                name = p.cleanString("name").ifBlank { p.cleanString("displayName").ifBlank { "项目" } },
+                rootPath = p.cleanString("rootPath").ifBlank { p.cleanString("path") },
+                revoked = p.optBoolean("revoked", false),
             )
-        }
+        }.filter { it.id.isNotBlank() && !it.revoked }
     }
 
     // ---- Host Settings APIs ----
@@ -1037,4 +1091,46 @@ class HostEngine(
             }
         }
     }
+}
+
+internal fun parseHostApprovalRow(row: JSONObject, fallbackSessionId: String): ApprovalItem {
+    fun str(key: String): String =
+        if (row.isNull(key)) "" else row.optString(key).takeUnless { it == "null" }.orEmpty().trim()
+
+    val toolName = str("toolName")
+    val intent = str("intent")
+    val rawReason = str("reason")
+    val isWorkSwitch = intent == "work-switch" || rawReason.startsWith("[weftmate:work-switch]")
+    val cleanReason = rawReason.removePrefix("[weftmate:work-switch]").trim()
+    val rawTitle = str("title")
+    val title = when {
+        isWorkSwitch -> rawTitle.ifBlank { "切换到电脑工作模式" }
+        rawTitle.isNotBlank() -> rawTitle
+        toolName.isNotBlank() -> toolName
+        else -> "需要确认操作"
+    }
+    val detail = str("summary")
+        .ifBlank { str("description") }
+        .ifBlank { cleanReason }
+    val riskArr = row.optJSONArray("riskCategories")
+    val hasRiskCategories = riskArr != null && riskArr.length() > 0
+    val canConversationCategory = !isWorkSwitch && hasRiskCategories && !toolName.startsWith("mcp__c_")
+
+    return ApprovalItem(
+        id = str("approvalId").ifBlank { str("id") },
+        sessionId = str("sessionId").ifBlank { fallbackSessionId },
+        title = title,
+        detail = detail,
+        command = str("command").ifBlank { str("path") },
+        category = str("category"),
+        status = str("status").ifBlank { "pending" },
+        outcome = str("outcome").ifBlank { str("decisionOutcome") },
+        toolName = toolName,
+        intent = intent,
+        reason = rawReason,
+        workProjectId = str("workProjectId"),
+        workSessionId = str("workSessionId"),
+        canConversationCategory = canConversationCategory,
+        canAlwaysAllow = !isWorkSwitch && row.optBoolean("canAlwaysAllow", false),
+    )
 }

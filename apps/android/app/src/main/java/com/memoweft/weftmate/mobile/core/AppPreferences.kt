@@ -44,4 +44,30 @@ class AppPreferences(context: Context) {
     fun setApprovalMode(scope: String, chatId: String, mode: ApprovalMode) {
         app.edit().putString("approval:$scope:$chatId", mode.key).apply()
     }
+
+    fun voiceCloneUrl(defaultUrl: String): String =
+        app.getString("voice_clone_url", null)?.takeIf { it.isNotBlank() } ?: defaultUrl
+
+    fun setVoiceCloneUrl(url: String) {
+        app.edit().putString("voice_clone_url", url.trim()).apply()
+    }
+
+    fun voiceCloneToken(defaultToken: String): String =
+        app.getString("voice_clone_token", null)?.takeIf { it.isNotBlank() } ?: defaultToken
+
+    fun setVoiceCloneToken(token: String) {
+        app.edit().putString("voice_clone_token", token.trim()).apply()
+    }
+
+    fun voiceTtsMode(): String = app.getString("voice_tts_mode", "online").orEmpty()
+
+    fun setVoiceTtsMode(mode: String) {
+        app.edit().putString("voice_tts_mode", mode).apply()
+    }
+
+    fun clonedVoiceId(): String = app.getString("cloned_voice_id", "").orEmpty()
+
+    fun setClonedVoiceId(id: String) {
+        app.edit().putString("cloned_voice_id", id.trim()).apply()
+    }
 }

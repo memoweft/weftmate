@@ -96,3 +96,37 @@ test('model reminder query matches the goals list across conversations and isola
   accounts.a.devices.device.revoked = true;
   await assert.rejects(ops.handleRuntime({ action: 'schedule_list', sessionId: 'fresh', sourceReceiptId: 'receipt-a' }), { code: 'FORBIDDEN' });
 });
+
+test('account schedule list skips stale missing sessions instead of failing with SESSION_UNAVAILABLE', async () => {
+  const account: any = {
+    sessions: {
+      healthy: { origin: 'personal-remote' },
+      stale: { origin: 'personal-remote' },
+    },
+    commands: {
+      ask: { sessionId: 'healthy', receiptId: 'receipt-h', state: 'accepted_by_dsh', sourceDeviceId: 'device', sourceAuthEpoch: 1 },
+    },
+    devices: { device: { scopes: ['sessions:read'], authEpoch: 1 } },
+  };
+  const ops = createScheduleOperations({
+    sessionOperations: { ownerForSession: () => ({ ownerId: 'owner' }) },
+    hostOwner: () => true,
+    accountState: () => account,
+    timestamp: Date.now,
+    backend: {
+      schedules: async (input: any) => {
+        if (input.sessionId === 'stale') {
+          const err: any = new Error('SESSION_UNAVAILABLE');
+          err.code = 'SESSION_UNAVAILABLE';
+          throw err;
+        }
+        return { items: [{ id: 'sched-1', text: '17:01 打卡提醒', state: 'scheduled' }] };
+      },
+    },
+  });
+  const result = await ops.handleRuntime({ action: 'schedule_list', sessionId: 'healthy', sourceReceiptId: 'receipt-h' });
+  assert.equal(result.scope, 'account');
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].sessionId, 'healthy');
+  assert.equal(result.items[0].id, 'sched-1');
+});

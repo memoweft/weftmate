@@ -10,22 +10,41 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.memoweft.weftmate.mobile.core.AppTab
 import com.memoweft.weftmate.mobile.core.WeftAppState
 import com.memoweft.weftmate.mobile.ui.chat.ChatDrawerSheet
 import com.memoweft.weftmate.mobile.ui.chat.ChatScreen
+import com.memoweft.weftmate.mobile.ui.chat.VoiceCallOverlay
+import com.memoweft.weftmate.mobile.ui.chat.VoiceGestureOverlay
+import com.memoweft.weftmate.mobile.ui.chat.VoiceImportNameDialog
+import com.memoweft.weftmate.mobile.ui.chat.VoiceModelDownloadDialog
 import com.memoweft.weftmate.mobile.ui.components.WeftNoticeToast
 import com.memoweft.weftmate.mobile.ui.settings.SettingsScreen
 import com.memoweft.weftmate.mobile.ui.sheets.AddModelServiceBottomSheet
@@ -50,15 +69,40 @@ fun WeftAppRoot(
     onShareDiagnostics: () -> Unit,
     onApplySystemBars: (Boolean, String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     LaunchedEffect(state.isDark, state.appearanceMode) {
         onApplySystemBars(state.isDark, state.appearanceMode.key)
+    }
+
+    // Dismiss IME cleanly whenever a drawer, overlay, sheet, or tab switch happens
+    LaunchedEffect(
+        state.drawerOpen,
+        state.voiceCallActive,
+        state.voiceBarActive,
+        state.currentTab,
+        state.showModelSheet,
+        state.showAddServiceSheet,
+        state.showConnectSheet,
+    ) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
     }
 
     WeftTheme(dark = state.isDark, fontSize = state.fontSize) {
         val scheme = MaterialTheme.colorScheme
 
-        BackHandler(enabled = state.drawerOpen || state.settingsPage.isNotBlank() || state.currentTab != AppTab.Chat) {
+        BackHandler(
+            enabled = state.voiceCallActive ||
+                state.voiceBarActive ||
+                state.drawerOpen ||
+                state.settingsPage.isNotBlank() ||
+                state.currentTab != AppTab.Chat,
+        ) {
             when {
+                state.voiceCallActive -> state.endVoiceCall()
+                state.voiceBarActive -> state.cancelVoiceBar()
                 state.drawerOpen -> state.drawerOpen = false
                 state.settingsPage.isNotBlank() -> state.closeSettingsPage()
                 state.currentTab != AppTab.Chat -> state.currentTab = AppTab.Chat
@@ -68,42 +112,47 @@ fun WeftAppRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scheme.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
+                .background(scheme.background),
         ) {
-            AnimatedContent(
-                targetState = state.currentTab,
-                transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "page-switch",
-            ) { tab ->
-                when (tab) {
-                    AppTab.Chat -> ChatScreen(
-                        state = state,
-                        onPickAttachment = onPickAttachment,
-                        onVoiceInput = onVoiceInput,
-                    )
-                    AppTab.Feed -> FeedScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Goals -> GoalsScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Library -> LibraryScreen(
-                        state = state,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
-                    AppTab.Settings -> SettingsScreen(
-                        state = state,
-                        onShareDiagnostics = onShareDiagnostics,
-                        onBack = { state.currentTab = AppTab.Chat },
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                AnimatedContent(
+                    targetState = state.currentTab,
+                    transitionSpec = {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "page-switch",
+                ) { tab ->
+                    when (tab) {
+                        AppTab.Chat -> ChatScreen(
+                            state = state,
+                            onPickAttachment = onPickAttachment,
+                            onVoiceInput = onVoiceInput,
+                        )
+                        AppTab.Feed -> FeedScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Goals -> GoalsScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Library -> LibraryScreen(
+                            state = state,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                        AppTab.Settings -> SettingsScreen(
+                            state = state,
+                            onShareDiagnostics = onShareDiagnostics,
+                            onBack = { state.currentTab = AppTab.Chat },
+                        )
+                    }
                 }
             }
 
@@ -127,10 +176,29 @@ fun WeftAppRoot(
                 ConnectComputerBottomSheet(state = state, onDismiss = { state.showConnectSheet = false })
             }
 
+            VoiceGestureOverlay(state = state)
+            VoiceCallOverlay(state = state)
+
+            if (state.showVoiceDownloadDialog) {
+                VoiceModelDownloadDialog(
+                    state = state,
+                    onDismiss = { state.showVoiceDownloadDialog = false },
+                )
+            }
+
+            if (state.showVoiceImportDialog && state.pendingVoiceImportBytes != null) {
+                VoiceImportNameDialog(state = state)
+            }
+
+            if (state.showUpdateDialog && state.availableUpdate != null) {
+                AppUpdateDialog(state = state)
+            }
+
             state.noticeMessage?.let { message ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .statusBarsPadding()
                         .padding(top = 12.dp),
                 ) {
                     WeftNoticeToast(message = message)
@@ -138,4 +206,79 @@ fun WeftAppRoot(
             }
         }
     }
+}
+
+@Composable
+private fun AppUpdateDialog(state: WeftAppState) {
+    val manifest = state.availableUpdate ?: return
+    val scheme = MaterialTheme.colorScheme
+    val sizeLabel = if (manifest.sizeBytes > 0L) {
+        String.format(" · 约 %.1f MB", manifest.sizeBytes / (1024.0 * 1024.0))
+    } else {
+        ""
+    }
+    val readyToInstall = state.downloadedUpdateApk?.isFile == true
+
+    AlertDialog(
+        onDismissRequest = { state.dismissAppUpdateDialog() },
+        title = {
+            Text(
+                text = "发现新版本 v${manifest.versionName} (#${manifest.versionCode})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = manifest.notes.ifBlank { "包含最新界面优化与问题修复。" } + sizeLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                if (state.updateDownloadBusy) {
+                    LinearProgressIndicator(
+                        progress = { state.updateDownloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                    Text(
+                        text = state.updateDownloadLabel.ifBlank { "准备下载…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.secondary,
+                    )
+                }
+                if (state.updateError.isNotBlank()) {
+                    Text(
+                        text = state.updateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (state.updateDownloadBusy) {
+                OutlinedButton(onClick = { state.cancelAppUpdateDownload() }) {
+                    Text("取消下载")
+                }
+            } else if (readyToInstall) {
+                Button(onClick = { state.installDownloadedUpdate() }) {
+                    Text("立即安装")
+                }
+            } else {
+                Button(onClick = { state.startAppUpdateDownload() }) {
+                    Text(if (state.updateError.isNotBlank()) "重试下载" else "立即更新")
+                }
+            }
+        },
+        dismissButton = {
+            if (!state.updateDownloadBusy) {
+                TextButton(onClick = { state.dismissAppUpdateDialog() }) {
+                    Text("稍后再说")
+                }
+            }
+        },
+    )
 }
