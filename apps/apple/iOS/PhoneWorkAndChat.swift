@@ -239,10 +239,29 @@ struct PhoneNewConversation: View {
                         }
                         Spacer()
                         if mode == .chat {
-                        Button { if text.isEmpty && files.isEmpty { focused=true;dictation=true } else { focused = false; Task { await send() } } } label: { WeftIcon(busy ? "stop" : text.isEmpty && files.isEmpty ? "mic" : "send") }
-                            .phoneIcon(primary: true).disabled(busy || catalogue.modelID.isEmpty || mode == .work && !app.projects.contains { $0.id == projectID })
-                            .accessibilityLabel(text.isEmpty && files.isEmpty ? "语音输入" : "发送").accessibilityIdentifier("phone.new.send")
-                            .popover(isPresented:$dictation) { Text("使用系统听写输入文字").padding(AppleTokens.Space.p16).presentationCompactAdaptation(.popover) }
+                        let isVoice = text.isEmpty && files.isEmpty && !busy
+                        Button {
+                            focused = false
+                            if isVoice {
+                                PhoneVoiceChatBridge.startCall(app: app, mainChat: app.mainChat)
+                            } else {
+                                Task { await send() }
+                            }
+                        } label: { WeftIcon(busy ? "stop" : isVoice ? "mic" : "send") }
+                            .phoneIcon(primary: true)
+                            .simultaneousGesture(
+                                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                                    if isVoice {
+                                        focused = false
+                                        PhoneVoiceCallEngine.shared.startVoiceBar { spoken in
+                                            app.phoneNewConversationDraft = spoken
+                                            Task { await send() }
+                                        }
+                                    }
+                                }
+                            )
+                            .disabled(busy || (!isVoice && (catalogue.modelID.isEmpty || mode == .work && !app.projects.contains { $0.id == projectID })))
+                            .accessibilityLabel(isVoice ? "语音通话（长按语音输入）" : "发送").accessibilityIdentifier("phone.new.send")
                         }
                     }
     }

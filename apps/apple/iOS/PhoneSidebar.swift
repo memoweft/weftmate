@@ -13,8 +13,20 @@ struct PhoneSidebar: View {
     let navigate: (PhoneSidebarDestination) -> Void
     var openRoute: (String) -> Void = { _ in }
     let settings: (Bool) -> Void
+    @EnvironmentObject private var health: DailyHealthModel
     @State private var historyFilter = "all" // all, computer, phone
     @ScaledMetric(relativeTo: .body) private var fontSize = AppleTokens.Phone.listSize
+    private var healthBadgeText: String? {
+        guard health.state.connected && health.state.enabled else { return nil }
+        let merged = health.state.delivered.merging(health.state.pending) { _, p in p }
+        guard let latest = merged.filter({ $0.value.status == "available" }).sorted(by: { $0.key > $1.key }).first?.value else { return nil }
+        if let steps = latest.steps, steps > 0 { return "\(steps) 步" }
+        if let mins = latest.sleepMinutes, mins > 0 {
+            let n = Int(mins.rounded())
+            return n >= 60 ? "\(n / 60)h\(n % 60)m" : "\(n)分"
+        }
+        return nil
+    }
     private var computerConnected: Bool { app.session != nil && !app.offline.hostOffline }
     private var hostTitle: String {
         if app.session != nil { return app.cloudLogin.selectedComputerName }
@@ -73,7 +85,7 @@ struct PhoneSidebar: View {
                 VStack(alignment: .leading, spacing: AppleTokens.Space.p4) {
                     // Unified Agent Workspace Entries (replaces bottom tab bar)
                     row("动态", icon: "bell", id: "phone.sidebar.activity") { openRoute("shell.activity") }
-                    row("健康", icon: "health", id: "phone.sidebar.health") { openRoute("shell.health") }
+                    row("健康", icon: "health", badge: healthBadgeText, id: "phone.sidebar.health") { openRoute("shell.health") }
                     ForEach(PhoneSidebarDestination.lasting) { destination($0) }
                     destination(.projects)
 
@@ -183,12 +195,20 @@ struct PhoneSidebar: View {
     private func destination(_ item: PhoneSidebarDestination) -> some View {
         row(item.title, icon: item.icon, id: "phone.sidebar." + item.rawValue.replacingOccurrences(of: "shell.", with: "")) { navigate(item) }
     }
-    private func row(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, icon: String, badge: String? = nil, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: AppleTokens.Space.p12) {
                 WeftIcon(icon, size: 18).foregroundStyle(Weave.secondary)
                 Text(title).fontWeight(.medium)
                 Spacer(minLength: 0)
+                if let badge, !badge.isEmpty {
+                    Text(badge)
+                        .font(AppleTokens.Fonts.caption)
+                        .foregroundStyle(Weave.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Weave.accentSoft, in: Capsule())
+                }
             }
             .frame(maxWidth: .infinity, minHeight: AppleTokens.Space.p44, alignment: .leading)
             .padding(.horizontal, AppleTokens.Space.p12)

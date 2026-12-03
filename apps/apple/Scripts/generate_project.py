@@ -138,6 +138,8 @@ def target(name, platform, sources, testing=None):
     elif platform in ["macosx", "iphoneos"]:
         if platform == "iphoneos":
             settings["INFOPLIST_KEY_NSCameraUsageDescription"] = "拍摄你选择的图片作为对话附件，或扫描电脑上的一次性配对二维码。"
+            settings["INFOPLIST_KEY_NSMicrophoneUsageDescription"] = "用于实时语音通话、按住说话转文字以及录制 5 秒人声用于个人音色克隆。"
+            settings["INFOPLIST_KEY_NSSpeechRecognitionUsageDescription"] = "用于在语音通话与语音输入时将你的说话内容实时转为文字。"
         settings["INFOPLIST_KEY_NSLocalNetworkUsageDescription"] = "WeftMate 连接你选择的个人服务器，以便同步账户和会话。"
     if not is_test and platform in ["iphoneos", "watchos"]:
         settings["CODE_SIGN_ENTITLEMENTS"] = "Config/WeftMateHealth.entitlements"

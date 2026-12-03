@@ -542,7 +542,13 @@ struct MainChatView: View {
                 Spacer(minLength: AppleTokens.Space.p0)
                 #if os(iOS)
                 if !model.draft.isEmpty || !model.attachments.isEmpty {
-                Button { draftFocused = true; dictationPopover = true } label: { WeftIcon("mic") }.phoneIcon(quiet: true)
+                Button {
+                    draftFocused = false
+                    PhoneVoiceCallEngine.shared.startVoiceBar { spoken in
+                        let next = model.draft.isEmpty ? spoken : (model.draft + " " + spoken)
+                        model.setDraft(next)
+                    }
+                } label: { WeftIcon("mic") }.phoneIcon(quiet: true)
                     .accessibilityLabel("语音输入").accessibilityIdentifier("mainChat.dictation")
                 }
                 #endif
@@ -563,13 +569,29 @@ struct MainChatView: View {
                 #endif
                 Button {
                     draftFocused = false
-                    if voice { draftFocused=true; dictationPopover=true } else if stop { Task { await stopTask() } } else { Task { await model.send() } }
-                } label: { WeftIcon(stop ? "stop" : voice ? "mic" : "send") }.buttonStyle(PrimaryActionStyle(fillsWidth: false)).phoneIcon(primary: true)
-                    .disabled(model.sending || stopping || (!stop && !voice && ((model.draft.isEmpty && model.attachments.isEmpty) || model.pending != nil || model.chat?.sendAvailable != true || (model.chat?.activeSessionId == nil && model.modelID.isEmpty) || !model.capabilities.supports("chatSend"))))
-                    .accessibilityLabel(stop ? "停止" : voice ? "语音输入" : model.chat?.running == true ? "排队发送" : "发送").accessibilityIdentifier("mainChat.send")
                     #if os(iOS)
-                    .popover(isPresented:$dictationPopover) { Text("使用系统听写输入文字").font(AppleTokens.Fonts.caption).padding(AppleTokens.Space.p16).presentationCompactAdaptation(.popover) }
+                    if voice { PhoneVoiceChatBridge.startCall(app: app, mainChat: model) }
+                    else if stop { Task { await stopTask() } }
+                    else { Task { await model.send() } }
+                    #else
+                    if stop { Task { await stopTask() } } else { Task { await model.send() } }
                     #endif
+                } label: { WeftIcon(stop ? "stop" : voice ? "mic" : "send") }.buttonStyle(PrimaryActionStyle(fillsWidth: false)).phoneIcon(primary: true)
+                    #if os(iOS)
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                            if voice {
+                                draftFocused = false
+                                PhoneVoiceCallEngine.shared.startVoiceBar { spoken in
+                                    model.setDraft(spoken)
+                                    Task { await model.send() }
+                                }
+                            }
+                        }
+                    )
+                    #endif
+                    .disabled(model.sending || stopping || (!stop && !voice && ((model.draft.isEmpty && model.attachments.isEmpty) || model.pending != nil || model.chat?.sendAvailable != true || (model.chat?.activeSessionId == nil && model.modelID.isEmpty) || !model.capabilities.supports("chatSend"))))
+                    .accessibilityLabel(stop ? "停止" : voice ? "语音通话（长按语音输入）" : model.chat?.running == true ? "排队发送" : "发送").accessibilityIdentifier("mainChat.send")
             }
     }
     private var composerLines: ClosedRange<Int> {

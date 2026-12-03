@@ -7,6 +7,7 @@ struct PhoneWorkspace: View {
     @ObservedObject private var phone: PhoneStandaloneModel
     init(model: AppleAppModel, phone: PhoneStandaloneModel? = nil) { self.model = model; cloud = model.cloudLogin; self.phone = phone ?? model.phoneChat }
     @ObservedObject private var reminders = PhoneReminderNotifications.shared
+    @ObservedObject private var voiceEngine = PhoneVoiceCallEngine.shared
     @Environment(\.phoneReduceMotion) private var reduceMotion
     @State private var tab: PhoneTab = .chat
     @State private var visited: Set<PhoneTab> = [.chat]
@@ -44,6 +45,12 @@ struct PhoneWorkspace: View {
         .environment(\.phoneSwitchTarget, { switchTarget(useComputer: $0) })
         .sheet(isPresented: $settingsOpen) {
             SettingsView(model: model, route: settingsAccount ? .init(categoryID: "account") : nil, onClose: { settingsOpen = false })
+        }
+        .fullScreenCover(isPresented: $voiceEngine.callActive) {
+            PhoneVoiceCallOverlay(engine: voiceEngine)
+        }
+        .overlay(alignment: .bottom) {
+            PhoneVoiceBarOverlay(engine: voiceEngine)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { @Sendable _ in Task { @MainActor in keyboardVisible = true } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { @Sendable _ in Task { @MainActor in keyboardVisible = false } }
@@ -103,7 +110,7 @@ struct PhoneWorkspace: View {
             if model.session == nil { PhoneComputerEmptyPage(app: model, title: "动态", explanation: "这里会显示提醒、任务进展和回顾。") }
             else { PhoneActivityView(app: model) }
         case .health:
-            if model.session == nil { PhoneLocalHealthView(app: model) }
+            if model.session == nil { PhoneLocalHealthView(app: model, ask: { text in Task { await ask(text) } }) }
             else { HealthPageView(app: model, ask: { text in Task { await ask(text) } }).toolbar { PhoneAccountMenu(model: model) } }
         }
     }
@@ -123,7 +130,7 @@ struct PhoneWorkspace: View {
             if model.session == nil { PhoneComputerEmptyPage(app: model, title: "动态", explanation: "这里会显示提醒、任务进展和回顾。") }
             else { PhoneActivityView(app: model) }
         } else if id == "shell.health" {
-            if model.session == nil { PhoneLocalHealthView(app: model) }
+            if model.session == nil { PhoneLocalHealthView(app: model, ask: { text in Task { await ask(text) } }) }
             else { HealthPageView(app: model, ask: { text in Task { await ask(text) } }) }
         } else if id == "shell.work" {
             if model.offline.hostOffline, cloud.offlineWorkAuthorization?.supportsTasks == true, model.offline.workSnapshot?.taskRecipient != nil {
@@ -235,8 +242,17 @@ struct PhoneWorkspace: View {
         else { navigate(.goals) }
     }
     private func ask(_ text: String) async {
-        if model.session == nil {
-            phone.newThread(); phone.draft = text; model.openedSessionID = phone.state.selected; chatPath = []; tab = .chat; return
+        if model.session == nil || phone.showsLocalConversation(connected: model.session != nil, openedSessionID: model.openedSessionID) {
+            phone.switchToPhone()
+            phone.newThread()
+            phone.draft = text
+            model.openedSessionID = phone.state.selected
+            chatPath = []
+            tab = .chat
+            if phone.currentModel != nil {
+                phone.send()
+            }
+            return
         }
         let token = model.accountEpoch
         if !model.offline.hostOffline { await model.mainChat.configure() }
