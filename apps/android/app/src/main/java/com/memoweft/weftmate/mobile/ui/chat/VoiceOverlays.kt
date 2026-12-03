@@ -75,17 +75,21 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -572,8 +576,6 @@ fun VoiceCallOverlay(
                             isSpeaking = phase == VoiceCallPhase.Speaking,
                             speakProgress = state.voiceCallSpeakProgress,
                             textColor = captionColor,
-                            fadeTopColor = bgMid,
-                            fadeBottomColor = bgBottom,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(164.dp),
@@ -1286,7 +1288,8 @@ private fun VoiceCallSpeakerSheet(
  * - Zero truncation (`...`): renders the full reply cleanly in a scrollable reading window
  * - Glides smoothly upward from bottom to top synced with live audio playback progress
  * - Automatically yields whenever the user scrolls manually with their finger
- * - Soft top & bottom gradient masks dissolve lines cleanly into the background
+ * - Uses true offscreen alpha masking (BlendMode.DstIn) ONLY when content overflows,
+ *   so short captions float cleanly over any gradient/glow with zero patch edges
  */
 @Composable
 private fun TeleprompterCaptionBox(
@@ -1294,8 +1297,6 @@ private fun TeleprompterCaptionBox(
     isSpeaking: Boolean,
     speakProgress: Float,
     textColor: Color,
-    fadeTopColor: Color,
-    fadeBottomColor: Color,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -1342,12 +1343,36 @@ private fun TeleprompterCaptionBox(
         exit = fadeOut(tween(180)),
         modifier = modifier,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    if (scrollState.maxValue > 0 && size.height > 0f) {
+                        val fadeTop = scrollState.value > 2
+                        val fadeBottom = scrollState.value < scrollState.maxValue - 2
+                        if (fadeTop || fadeBottom) {
+                            val topStop = (26.dp.toPx() / size.height).coerceIn(0.06f, 0.25f)
+                            val bottomStop = (1f - 30.dp.toPx() / size.height).coerceIn(0.75f, 0.94f)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to if (fadeTop) Color.Transparent else Color.Black,
+                                    topStop to Color.Black,
+                                    bottomStop to Color.Black,
+                                    1f to if (fadeBottom) Color.Transparent else Color.Black,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
+                },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
-                    .padding(top = 20.dp, bottom = 34.dp),
+                    .padding(top = 12.dp, bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -1358,32 +1383,6 @@ private fun TeleprompterCaptionBox(
                     lineHeight = 26.sp,
                 )
             }
-
-            // Soft top fade mask
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(fadeTopColor.copy(alpha = 0.94f), Color.Transparent),
-                        ),
-                    ),
-            )
-
-            // Soft bottom fade mask
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, fadeBottomColor.copy(alpha = 0.94f)),
-                        ),
-                    ),
-            )
         }
     }
 }

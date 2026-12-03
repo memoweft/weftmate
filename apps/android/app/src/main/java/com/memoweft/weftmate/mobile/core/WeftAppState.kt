@@ -2783,8 +2783,10 @@ fun friendlyError(error: Throwable): String {
     val raw = error.message?.trim().orEmpty()
     val lower = raw.lowercase()
     return when {
+        error is java.io.EOFException || lower.contains("unexpected end of stream") || lower.contains("broken pipe") ->
+            "网络短暂波动导致连接中断，请重试。"
         lower.contains("connection closed") || lower.contains("connection reset") || lower.contains("handshake") ->
-            "连接在握手时被中断（$raw），请检查当前网络、代理或 DNS 设置后重试。"
+            "连接在握手时被中断，请检查当前网络或代理后重试。"
         lower.contains("unable to resolve host") || lower.contains("unknownhost") ->
             "无法解析服务域名，请检查网络连接或服务地址。"
         lower.contains("timed out") || lower.contains("timeout") ->

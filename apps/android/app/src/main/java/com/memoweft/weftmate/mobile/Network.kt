@@ -309,9 +309,39 @@ interface SseTransport : JsonTransport {
 }
 
 class JsonHttp : SseTransport {
+    private fun isStaleSocketError(t: Throwable): Boolean {
+        if (t is java.io.EOFException) return true
+        val msg = t.message?.lowercase().orEmpty()
+        return msg.contains("unexpected end of stream") ||
+            msg.contains("connection reset") ||
+            msg.contains("broken pipe") ||
+            msg.contains("stream was reset")
+    }
+
+    private fun canRetryStaleSocket(method: String, body: JSONObject?): Boolean {
+        if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) return true
+        return body?.optString("requestId")?.isNotBlank() == true
+    }
+
     override fun request(url: String, method: String, body: JSONObject?,
         headers: Map<String, String>, active: AtomicReference<HttpURLConnection?>?,
         readTimeoutMs: Int): HttpReply {
+        return try {
+            requestOnce(url, method, body, headers, active, readTimeoutMs, forceClose = false)
+        } catch (e: java.io.IOException) {
+            if (isStaleSocketError(e) && canRetryStaleSocket(method, body) &&
+                (active == null || !Thread.currentThread().isInterrupted)
+            ) {
+                requestOnce(url, method, body, headers, active, readTimeoutMs, forceClose = true)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun requestOnce(url: String, method: String, body: JSONObject?,
+        headers: Map<String, String>, active: AtomicReference<HttpURLConnection?>?,
+        readTimeoutMs: Int, forceClose: Boolean): HttpReply {
         val connection = URL(url).openPinnedConnection()
             require(Endpoints.allowedModelProtocol(connection.url))
         active?.set(connection)
@@ -323,6 +353,7 @@ class JsonHttp : SseTransport {
             connection.connectTimeout = if (readTimeoutMs > 0) minOf(12_000, readTimeoutMs) else 12_000
             connection.readTimeout = readTimeoutMs
             connection.setRequestProperty("Accept", "application/json")
+            if (forceClose) connection.setRequestProperty("Connection", "close")
             for ((key, value) in headers) connection.setRequestProperty(key, value)
             if (body != null) {
                 if (active != null && active.get() !== connection) throw ApiFailure(499, "CANCELLED")
