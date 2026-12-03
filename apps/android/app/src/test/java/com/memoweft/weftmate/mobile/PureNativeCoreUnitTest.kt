@@ -203,6 +203,10 @@ class PureNativeCoreUnitTest {
         val (shortWait, carried) = extractCohesiveSpeechChunks("抱歉搞错了！", flush = false, isFirstChunk = true)
         assertEquals(emptyList<String>(), shortWait)
         assertEquals("抱歉搞错了！", carried)
+
+        val (fastGreeting, greetingRest) = extractCohesiveSpeechChunks("你好！有什么我可以帮你的？", flush = false, isFirstChunk = true)
+        assertEquals(listOf("你好！ 有什么我可以帮你的？"), fastGreeting)
+        assertEquals("", greetingRest)
     }
 
     @Test

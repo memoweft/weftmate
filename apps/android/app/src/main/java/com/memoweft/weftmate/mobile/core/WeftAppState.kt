@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Stable
 class WeftAppState(
@@ -257,6 +258,7 @@ class WeftAppState(
     private var activeHost: HostIdentity? = null
     private var phoneOwnerKey: String = ""
     private var hostPollJob: Job? = null
+    private val hostPollWake = Channel<Unit>(Channel.CONFLATED)
     private var notificationPollJob: Job? = null
     private var sendJob: Job? = null
     private var pendingNotificationIntent: Intent? = null
@@ -728,11 +730,20 @@ class WeftAppState(
                 isLoadingChat = false
             }
 
-            // Live change polling loop: zero main-thread JSON work, zero redundant approval/question requests
+            // Live change polling loop: instant wake-on-send, publish deltas BEFORE secondary meta/approval fetches
             while (isActive && activeConversation?.id == conv.id) {
                 try {
                     val waitMs = if (activeReplyWait) 15_000 else 0
-                    if (waitMs == 0) delay(if (isRunning || awaitingHostReply || pendingOptimisticRow != null) 650 else 2500)
+                    if (waitMs == 0) {
+                        val activeBusy = isRunning || awaitingHostReply || pendingOptimisticRow != null
+                        val sleepMs = when {
+                            activeBusy && voiceCallActive -> 200L
+                            activeBusy -> 450L
+                            else -> 2500L
+                        }
+                        // Wake immediately if sendToHost submits a new message while idle
+                        withTimeoutOrNull(sleepMs) { hostPollWake.receive() }
+                    }
                     val prevLiveRev = hostLiveRevision
                     val next = if (hostCursor.isNotBlank()) {
                         hostEngine.pollChatChanges(host, conv.id, hostCursor, hostLiveRevision, waitMs)
@@ -742,29 +753,48 @@ class WeftAppState(
                     if (next.cursor.isNotBlank()) hostCursor = next.cursor
                     val liveChanged = next.liveRevision != prevLiveRev
                     if (next.liveRevision >= hostLiveRevision) hostLiveRevision = next.liveRevision
-                    val shouldCheckMeta = next.hasDurableDelta || liveChanged || lastKnownHostRunning || awaitingHostReply
-                    val sid = next.sessionId.ifBlank { activeConversation?.sessionId.orEmpty() }
-                    val meta = if (shouldCheckMeta) hostEngine.fetchChatMeta(host, conv.id) else null
-                    val hostRunningNow = (meta?.running ?: lastKnownHostRunning) || next.running
-                    val runningChanged = hostRunningNow != lastKnownHostRunning
-                    lastKnownHostRunning = hostRunningNow
-                    val anythingChanged = next.hasDurableDelta || liveChanged || runningChanged
 
-                    if (anythingChanged) {
-                        if (sid.isNotBlank() && (next.hasDurableDelta || runningChanged || cachedApprovals.isNotEmpty() || cachedQuestions.isNotEmpty())) {
-                            val (approvals, questions) = coroutineScope {
-                                val a = async { hostEngine.loadApprovals(host, sid) }
-                                val q = async { hostEngine.loadQuestions(host, sid) }
-                                a.await() to q.await()
-                            }
-                            cachedApprovals = approvals
-                            cachedQuestions = questions
-                        }
+                    // 1) Publish timeline delta IMMEDIATELY so chat & voice TTS get text with 0 extra roundtrips
+                    if (next.hasDurableDelta || liveChanged) {
+                        val immediateRunning = next.running || lastKnownHostRunning
                         val projected = withContext(Dispatchers.Default) {
                             hostTimeline.merge(next.raw)
-                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = immediateRunning)
                         }
                         publishTimeline(conv.id, mergeOptimistic(projected))
+                    }
+
+                    // 2) Only fetch secondary metadata/approvals when durable changes landed or idle-checking completion
+                    val shouldCheckMeta = next.hasDurableDelta || (!liveChanged && (lastKnownHostRunning || awaitingHostReply))
+                    val sid = next.sessionId.ifBlank { activeConversation?.sessionId.orEmpty() }
+                    val meta = if (shouldCheckMeta) hostEngine.fetchChatMeta(host, conv.id) else null
+                    val hostRunningNow = if (liveChanged && next.running) {
+                        true
+                    } else {
+                        (meta?.running ?: lastKnownHostRunning) || next.running
+                    }
+                    val runningChanged = hostRunningNow != lastKnownHostRunning
+                    lastKnownHostRunning = hostRunningNow
+
+                    if (sid.isNotBlank() && (next.hasDurableDelta || runningChanged || cachedApprovals.isNotEmpty() || cachedQuestions.isNotEmpty())) {
+                        val (approvals, questions) = coroutineScope {
+                            val a = async { hostEngine.loadApprovals(host, sid) }
+                            val q = async { hostEngine.loadQuestions(host, sid) }
+                            a.await() to q.await()
+                        }
+                        if (approvals != cachedApprovals || questions != cachedQuestions || runningChanged) {
+                            cachedApprovals = approvals
+                            cachedQuestions = questions
+                            val updated = withContext(Dispatchers.Default) {
+                                hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                            }
+                            publishTimeline(conv.id, mergeOptimistic(updated))
+                        }
+                    } else if (runningChanged) {
+                        val updated = withContext(Dispatchers.Default) {
+                            hostTimeline.project(cachedApprovals, cachedQuestions, sessionRunning = hostRunningNow)
+                        }
+                        publishTimeline(conv.id, mergeOptimistic(updated))
                     }
                     isRunning = hostRunningNow || awaitingHostReply || pendingOptimisticRow != null
                     if (meta != null) {
@@ -975,15 +1005,19 @@ class WeftAppState(
                         activeConversation = resolvedConv
                         conversations = conversations.map { if (it.id == resolvedConv.id) resolvedConv else it }
                     }
-                    val page = hostEngine.loadChatEvents(host, resolvedConv.id)
-                    if (page.cursor.isNotBlank()) hostCursor = page.cursor
-                    if (page.liveRevision >= hostLiveRevision) hostLiveRevision = page.liveRevision
-                    val projected = withContext(Dispatchers.Default) {
-                        hostTimeline.merge(page.raw)
-                        hostTimeline.project(cachedApprovals, cachedQuestions)
+                    // Wake the live polling loop immediately instead of blocking on a full 120-event reload
+                    hostPollWake.trySend(Unit)
+                    if (hostCursor.isBlank()) {
+                        val page = hostEngine.loadChatEvents(host, resolvedConv.id)
+                        if (page.cursor.isNotBlank()) hostCursor = page.cursor
+                        if (page.liveRevision >= hostLiveRevision) hostLiveRevision = page.liveRevision
+                        val projected = withContext(Dispatchers.Default) {
+                            hostTimeline.merge(page.raw)
+                            hostTimeline.project(cachedApprovals, cachedQuestions)
+                        }
+                        publishTimeline(resolvedConv.id, mergeOptimistic(projected))
+                        isRunning = page.running || awaitingHostReply || pendingOptimisticRow != null
                     }
-                    publishTimeline(resolvedConv.id, mergeOptimistic(projected))
-                    isRunning = page.running || awaitingHostReply || pendingOptimisticRow != null
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1609,9 +1643,10 @@ class WeftAppState(
                                             voiceCallAiSubtitle = fullText.takeLast(160)
                                         }
                                     }
+                                    val durableFinal = !lastAssistant.streaming && fullText.isNotBlank()
                                     val (chunks, rest) = extractCohesiveSpeechChunks(
                                         buffer = pendingBuffer,
-                                        flush = !replyStreaming,
+                                        flush = !replyStreaming || durableFinal,
                                         isFirstChunk = !emittedAny,
                                     )
                                     pendingBuffer = rest
@@ -1634,11 +1669,13 @@ class WeftAppState(
                                     }
                                 }
                             }
-                            val settled = !replyStreaming && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
+                            val finalAssistant = timeline.lastOrNull { it is TimelineRow.AssistantMessage } as? TimelineRow.AssistantMessage
+                            val replyComplete = !replyStreaming || (sawReplyStart && finalAssistant != null && !finalAssistant.streaming && finalAssistant.text.isNotBlank())
+                            val settled = replyComplete && (sawReplyStart || System.currentTimeMillis() - startedAt > 2_000L)
                             if (settled && pendingBuffer.isBlank()) {
                                 break
                             }
-                            delay(120L)
+                            delay(60L)
                         }
                     } finally {
                         prefetchQueue.close()

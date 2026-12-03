@@ -909,8 +909,8 @@ class LocalVoiceEngine(
         val silero = sileroCls.getDeclaredConstructor().newInstance()
         sileroCls.getMethod("setModel", String::class.java).invoke(silero, modelPath)
         sileroCls.getMethod("setThreshold", Float::class.javaPrimitiveType).invoke(silero, 0.45f)
-        sileroCls.getMethod("setMinSilenceDuration", Float::class.javaPrimitiveType).invoke(silero, 0.75f)
-        sileroCls.getMethod("setMinSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 0.25f)
+        sileroCls.getMethod("setMinSilenceDuration", Float::class.javaPrimitiveType).invoke(silero, 0.45f)
+        sileroCls.getMethod("setMinSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 0.20f)
         sileroCls.getMethod("setWindowSize", Int::class.javaPrimitiveType).invoke(silero, 512)
         sileroCls.getMethod("setMaxSpeechDuration", Float::class.javaPrimitiveType).invoke(silero, 30.0f)
 
@@ -1051,7 +1051,7 @@ internal fun extractCohesiveSpeechChunks(
     buffer: String,
     flush: Boolean,
     isFirstChunk: Boolean,
-    firstChunkMinChars: Int = 24,
+    firstChunkMinChars: Int = 8,
     maxChunkChars: Int = 200,
 ): Pair<List<String>, String> {
     if (buffer.isEmpty()) return emptyList<String>() to ""
