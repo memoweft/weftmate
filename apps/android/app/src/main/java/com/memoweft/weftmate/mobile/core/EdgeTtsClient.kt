@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class EdgeVoiceSpeaker(
+    val id: String,
     val shortName: String,
     val label: String,
     val description: String = "",
@@ -30,10 +31,10 @@ data class EdgeVoiceSpeaker(
 )
 
 val EDGE_VOICE_SPEAKERS = listOf(
-    EdgeVoiceSpeaker("zh-CN-XiaoyiNeural", "晓伊", "灵动少女 · 语气轻快自然", rate = "+4%", pitch = "+2Hz"),
-    EdgeVoiceSpeaker("zh-CN-XiaoxiaoNeural", "晓晓", "温柔亲切 · 细腻柔和", rate = "+2%", pitch = "+0Hz"),
-    EdgeVoiceSpeaker("en-US-AvaMultilingualNeural", "Ava", "亲切自然 · 拟人口语感", rate = "+2%", pitch = "+0Hz"),
-    EdgeVoiceSpeaker("en-US-EmmaMultilingualNeural", "Emma", "清澈甜美 · 轻松聊天气质", rate = "+3%", pitch = "+0Hz"),
+    EdgeVoiceSpeaker("xiaoyi-lively", "zh-CN-XiaoyiNeural", "晓伊 · 灵动", "轻快自然 · 少女口语感", rate = "+4%", pitch = "+2Hz"),
+    EdgeVoiceSpeaker("xiaoxiao-warm", "zh-CN-XiaoxiaoNeural", "晓晓 · 温柔", "细腻亲切 · 温暖自然", rate = "+2%", pitch = "+0Hz"),
+    EdgeVoiceSpeaker("xiaoyi-soft", "zh-CN-XiaoyiNeural", "晓伊 · 轻柔", "语速放缓 · 软甜陪伴", rate = "-2%", pitch = "+4Hz"),
+    EdgeVoiceSpeaker("xiaoxiao-calm", "zh-CN-XiaoxiaoNeural", "晓晓 · 舒缓", "从容低柔 · 深夜倾听", rate = "-4%", pitch = "-2Hz"),
 )
 
 /**
@@ -58,9 +59,9 @@ object EdgeTtsClient {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
@@ -78,21 +79,22 @@ object EdgeTtsClient {
      */
     fun synthesizeMp3(
         text: String,
-        voiceShortName: String = EDGE_VOICE_SPEAKERS.first().shortName,
+        voiceShortName: String = EDGE_VOICE_SPEAKERS.first().id,
         rate: String? = null,
         pitch: String? = null,
         isCancelled: () -> Boolean = { false },
     ): ByteArray? {
         val clean = text.trim()
         if (clean.isEmpty() || isCancelled()) return null
-        val preset = EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == voiceShortName }
+        val preset = EDGE_VOICE_SPEAKERS.firstOrNull { it.id == voiceShortName || it.shortName == voiceShortName }
+        val resolvedVoice = preset?.shortName ?: voiceShortName
         val effectiveRate = rate ?: preset?.rate ?: "+3%"
         val effectivePitch = pitch ?: preset?.pitch ?: "+0Hz"
-        val first = attemptSynthesize(clean, voiceShortName, effectiveRate, effectivePitch, isCancelled)
+        val first = attemptSynthesize(clean, resolvedVoice, effectiveRate, effectivePitch, isCancelled)
         if (first.audio != null) return first.audio
         if (first.httpStatus == 403 && first.serverDate != null && !isCancelled()) {
             adjustClockSkewFromHttpDate(first.serverDate)
-            return attemptSynthesize(clean, voiceShortName, effectiveRate, effectivePitch, isCancelled).audio
+            return attemptSynthesize(clean, resolvedVoice, effectiveRate, effectivePitch, isCancelled).audio
         }
         return null
     }
@@ -206,7 +208,7 @@ object EdgeTtsClient {
         )
         activeSockets.add(ws)
         try {
-            val completed = latch.await(12, TimeUnit.SECONDS)
+            val completed = latch.await(7, TimeUnit.SECONDS)
             if (!completed || isCancelled()) {
                 ws.cancel()
                 return SynthResult()
@@ -229,7 +231,8 @@ object EdgeTtsClient {
         pitch: String = "+0Hz",
     ): String {
         val escaped = escapeXml(text)
-        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>" +
+        val lang = voiceShortName.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
+        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$lang'>" +
             "<voice name='$voiceShortName'>" +
             "<prosody pitch='$pitch' rate='$rate' volume='+0%'>" +
             escaped +

@@ -105,11 +105,11 @@ class WeftAppState(
         private set
     var voicePreferOnlineTts by mutableStateOf(true)
         private set
-    var edgeVoiceShortName by mutableStateOf(EDGE_VOICE_SPEAKERS.first().shortName)
+    var edgeVoiceShortName by mutableStateOf(EDGE_VOICE_SPEAKERS.first().id)
         private set
     val voiceSpeakerLabel: String
         get() = if (voicePreferOnlineTts) {
-            EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == edgeVoiceShortName }?.label ?: "晓晓 · 温柔女声"
+            EDGE_VOICE_SPEAKERS.firstOrNull { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }?.label ?: "晓伊 · 灵动"
         } else {
             LOCAL_VOICE_SPEAKERS.firstOrNull { it.id == voiceSpeakerId }?.label ?: "温暖女声"
         }
@@ -1749,10 +1749,10 @@ class WeftAppState(
         )
     }
 
-    fun selectEdgeVoice(shortName: String) {
-        val option = EDGE_VOICE_SPEAKERS.firstOrNull { it.shortName == shortName } ?: return
+    fun selectEdgeVoice(voiceKey: String) {
+        val option = EDGE_VOICE_SPEAKERS.firstOrNull { it.id == voiceKey || it.shortName == voiceKey } ?: return
         voicePreferOnlineTts = true
-        edgeVoiceShortName = option.shortName
+        edgeVoiceShortName = option.id
         showNotice("语音音色：${option.label}")
     }
 
@@ -1769,9 +1769,9 @@ class WeftAppState(
 
     fun cycleVoiceSpeaker() {
         if (voicePreferOnlineTts) {
-            val idx = EDGE_VOICE_SPEAKERS.indexOfFirst { it.shortName == edgeVoiceShortName }
+            val idx = EDGE_VOICE_SPEAKERS.indexOfFirst { it.id == edgeVoiceShortName || it.shortName == edgeVoiceShortName }
             val next = EDGE_VOICE_SPEAKERS[(idx + 1).coerceAtLeast(0) % EDGE_VOICE_SPEAKERS.size]
-            edgeVoiceShortName = next.shortName
+            edgeVoiceShortName = next.id
             showNotice("语音音色：${next.label}")
         } else {
             val idx = LOCAL_VOICE_SPEAKERS.indexOfFirst { it.id == voiceSpeakerId }

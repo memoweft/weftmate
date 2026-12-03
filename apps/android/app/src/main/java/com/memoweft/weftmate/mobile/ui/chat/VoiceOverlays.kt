@@ -1192,13 +1192,13 @@ private fun VoiceCallSpeakerSheet(
             ) {
                 if (state.voicePreferOnlineTts) {
                     EDGE_VOICE_SPEAKERS.forEach { option ->
-                        val selected = state.edgeVoiceShortName == option.shortName
+                        val selected = state.edgeVoiceShortName == option.id || state.edgeVoiceShortName == option.shortName
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable {
-                                    state.selectEdgeVoice(option.shortName)
+                                    state.selectEdgeVoice(option.id)
                                     onDismiss()
                                 },
                             shape = RoundedCornerShape(16.dp),

@@ -1028,6 +1028,8 @@ internal fun stripMarkdownForSpeech(raw: String): String {
     text = text.replace(Regex("^\\s{0,3}#{1,6}\\s+", RegexOption.MULTILINE), "")
     text = text.replace(Regex("^\\s*[-*+]\\s+", RegexOption.MULTILINE), "")
     text = text.replace(Regex("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$", RegexOption.MULTILINE), "")
+    text = text.replace(Regex("(?m)^\\s*[-*_]{3,}\\s*$"), " ")
+    text = text.replace(Regex("\\s+-{3,}\\s+"), " ")
     text = text.replace("|", "，")
     text = text.replace(Regex("[*_~>]+"), "")
     text = text.replace(Regex("\\s+"), " ")
@@ -1080,6 +1082,8 @@ internal fun extractCohesiveSpeechChunks(
     val chunks = mutableListOf<String>()
     val current = StringBuilder()
     var first = isFirstChunk
+    val totalLength = rawSentences.sumOf { it.trim().length }
+    val splitFastLead = flush && isFirstChunk && totalLength > 120
 
     for (sentence in rawSentences) {
         val cleanSentence = sentence.trim()
@@ -1092,8 +1096,8 @@ internal fun extractCohesiveSpeechChunks(
         if (current.isNotEmpty()) current.append(' ')
         current.append(cleanSentence)
 
-        // When streaming the very first chunk, emit early once we have a natural lead-in so first-word latency stays snappy
-        if (!flush && first && current.length >= firstChunkMinChars) {
+        // Emit a fast lead-in chunk for streaming OR long completed replies so TTS starts immediately while rest prefetches
+        if (first && ((!flush && current.length >= firstChunkMinChars) || (splitFastLead && current.length >= 28))) {
             chunks += current.toString().trim()
             current.clear()
             first = false
